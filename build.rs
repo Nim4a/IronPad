@@ -11,13 +11,12 @@ fn main() {
     let rc = format!("{out}/icon.rc");
     let obj = format!("{out}/icon.o");
     std::fs::write(&rc, format!("1 ICON \"{ico}\"\n")).unwrap();
-    // windres comes from the GNU toolchain (w64devkit); skip silently if absent.
-    if let Ok(st) = std::process::Command::new("windres")
+    // The icon resource is required for Explorer/taskbar/shortcut identity.
+    // Fail the Windows build rather than silently shipping a blank-icon exe.
+    let st = std::process::Command::new("windres")
         .args([&rc, "-O", "coff", "-o", &obj])
         .status()
-    {
-        if st.success() {
-            println!("cargo:rustc-link-arg={obj}");
-        }
-    }
+        .expect("windres is required to embed the IronPad Windows icon");
+    assert!(st.success(), "windres failed to compile assets/icon.ico");
+    println!("cargo:rustc-link-arg={obj}");
 }

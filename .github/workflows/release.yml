@@ -12,13 +12,28 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build --release
-      - name: Publish release with the exe
-        run: >
-          gh release create ${{ github.ref_name }}
-          target/release/ironpad.exe
-          --generate-notes
-          --title "ironpad ${{ github.ref_name }}" ||
-          gh release upload ${{ github.ref_name }} target/release/ironpad.exe --clobber
+      - name: Install Windows resource and installer tools
+        shell: pwsh
+        run: |
+          choco install mingw nsis -y --no-progress
+          (Split-Path (Get-Command windres.exe).Source) >> $env:GITHUB_PATH
+          (Split-Path (Get-Command makensis.exe).Source) >> $env:GITHUB_PATH
+      - name: Build Windows executable with embedded icon
+        run: cargo build --release
+      - name: Verify executable icon resources
+        shell: pwsh
+        run: |
+          $objdump = Join-Path (Split-Path (Get-Command windres.exe).Source) 'objdump.exe'
+          $resources = & $objdump -x target/release/ironpad.exe
+          if ($LASTEXITCODE -ne 0 -or $resources -notmatch 'Entry: ID: 0x000003' -or $resources -notmatch 'Entry: ID: 0x00000e') {
+            throw 'ironpad.exe is missing RT_ICON or RT_GROUP_ICON resources'
+          }
+      - name: Build NSIS installer with embedded icon
+        shell: pwsh
+        run: makensis.exe /V2 installer/ironpad.nsi
+      - name: Publish release assets
+        shell: pwsh
+        run: |
+          gh release create ${{ github.ref_name }} target/release/ironpad.exe IronPad-Setup.exe --generate-notes --title "ironpad ${{ github.ref_name }}"; if ($LASTEXITCODE -ne 0) { gh release upload ${{ github.ref_name }} target/release/ironpad.exe IronPad-Setup.exe --clobber }
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
