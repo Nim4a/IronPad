@@ -27,7 +27,7 @@ jobs:
           $resources = (& $objdump -x target/release/ironpad.exe 2>&1 | Out-String)
           if ($LASTEXITCODE -ne 0) { throw "objdump failed: $resources" }
           $hasIcon = $resources -match '(?i)Entry:\s+ID:\s+0x0*3(?:\s|,)'
-          $hasGroup = $resources -match '(?i)Entry:\s+ID:\s+0*e(?:\s|,)'
+          $hasGroup = $resources -match '(?i)Entry:\s+ID:\s+0x0*e(?:\s|,)'
           if (-not $hasIcon -or -not $hasGroup) {
             $resources -split "`n" | Select-String -Pattern 'Resource Directory|Entry: ID:'
             throw "ironpad.exe icon resource check failed (RT_ICON=$hasIcon RT_GROUP_ICON=$hasGroup)"
