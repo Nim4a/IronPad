@@ -16,8 +16,8 @@ jobs:
         shell: pwsh
         run: |
           choco install mingw nsis -y --no-progress
-          (Split-Path (Get-Command windres.exe).Source) >> $env:GITHUB_PATH
-          (Split-Path (Get-Command makensis.exe).Source) >> $env:GITHUB_PATH
+          'C:\ProgramData\mingw64\mingw64\bin' >> $env:GITHUB_PATH
+          'C:\Program Files (x86)\NSIS' >> $env:GITHUB_PATH
       - name: Build Windows executable with embedded icon
         run: cargo build --release
       - name: Verify executable icon resources
