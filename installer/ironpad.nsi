@@ -1,7 +1,7 @@
 ; IronPad per-user installer (NSIS)
 !define APPNAME "IronPad"
 !define APPID "IronPad.Document"
-!define APPICON "$INSTDIR\ironpad.exe,0"
+!define APPICON "$INSTDIR\file-icon.ico"
 Name "${APPNAME}"
 OutFile "..\IronPad-Setup.exe"
 Icon "..\assets\icon.ico"
@@ -14,6 +14,7 @@ Page InstFiles
 Section ""
   SetOutPath "$INSTDIR"
   File "..\target\release\ironpad.exe"
+  File "..\assets\file-icon.ico"
   CreateDirectory "$SMPROGRAMS"
   CreateShortCut "$SMPROGRAMS\${APPNAME}.lnk" "$INSTDIR\ironpad.exe"
 
