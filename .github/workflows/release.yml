@@ -24,9 +24,13 @@ jobs:
         shell: pwsh
         run: |
           $objdump = Join-Path (Split-Path (Get-Command windres.exe).Source) 'objdump.exe'
-          $resources = & $objdump -x target/release/ironpad.exe
-          if ($LASTEXITCODE -ne 0 -or $resources -notmatch 'Entry: ID: 0x000003' -or $resources -notmatch 'Entry: ID: 0x00000e') {
-            throw 'ironpad.exe is missing RT_ICON or RT_GROUP_ICON resources'
+          $resources = (& $objdump -x target/release/ironpad.exe 2>&1 | Out-String)
+          if ($LASTEXITCODE -ne 0) { throw "objdump failed: $resources" }
+          $hasIcon = $resources -match '(?i)Entry:\s+ID:\s+0x0*3(?:\s|,)'
+          $hasGroup = $resources -match '(?i)Entry:\s+ID:\s+0*e(?:\s|,)'
+          if (-not $hasIcon -or -not $hasGroup) {
+            $resources -split "`n" | Select-String -Pattern 'Resource Directory|Entry: ID:'
+            throw "ironpad.exe icon resource check failed (RT_ICON=$hasIcon RT_GROUP_ICON=$hasGroup)"
           }
       - name: Build NSIS installer with embedded icon
         shell: pwsh
