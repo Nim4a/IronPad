@@ -11,7 +11,7 @@
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicU32, Ordering};
 
 use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, POINTL, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
@@ -511,7 +511,12 @@ impl Edit {
                 cp_min: 0,
                 cp_max: 0,
             };
-            SendMessageW(self.hwnd, EM_EXGETSEL, 0, &mut sel as *mut CharRange as LPARAM);
+            SendMessageW(
+                self.hwnd,
+                EM_EXGETSEL,
+                0,
+                &mut sel as *mut CharRange as LPARAM,
+            );
             let mut scroll = POINT { x: 0, y: 0 };
             SendMessageW(
                 self.hwnd,
@@ -569,7 +574,12 @@ impl Edit {
                 );
             }
 
-            SendMessageW(self.hwnd, EM_EXSETSEL, 0, &sel as *const CharRange as LPARAM);
+            SendMessageW(
+                self.hwnd,
+                EM_EXSETSEL,
+                0,
+                &sel as *const CharRange as LPARAM,
+            );
             SendMessageW(
                 self.hwnd,
                 EM_SETSCROLLPOS,
@@ -589,7 +599,12 @@ impl Edit {
                 cp_min: 0,
                 cp_max: 0,
             };
-            SendMessageW(self.hwnd, EM_EXGETSEL, 0, &mut cr as *mut CharRange as LPARAM);
+            SendMessageW(
+                self.hwnd,
+                EM_EXGETSEL,
+                0,
+                &mut cr as *mut CharRange as LPARAM,
+            );
             (cr.cp_min, cr.cp_max)
         }
     }
@@ -617,7 +632,12 @@ impl Edit {
                 cp_min: 0,
                 cp_max: 0,
             };
-            SendMessageW(self.hwnd, EM_EXGETSEL, 0, &mut cr as *mut CharRange as LPARAM);
+            SendMessageW(
+                self.hwnd,
+                EM_EXGETSEL,
+                0,
+                &mut cr as *mut CharRange as LPARAM,
+            );
             let line = SendMessageW(self.hwnd, EM_EXLINEFROMCHAR, 0, cr.cp_min as LPARAM).max(0);
             let line_start = SendMessageW(self.hwnd, EM_LINEINDEX, line as WPARAM, 0).max(0);
             let col = (cr.cp_min as isize - line_start).max(0);
@@ -643,7 +663,12 @@ impl Edit {
                 cp_min: 0,
                 cp_max: 0,
             };
-            SendMessageW(self.hwnd, EM_EXGETSEL, 0, &mut sel as *mut CharRange as LPARAM);
+            SendMessageW(
+                self.hwnd,
+                EM_EXGETSEL,
+                0,
+                &mut sel as *mut CharRange as LPARAM,
+            );
             SendMessageW(self.hwnd, WM_SETREDRAW, 0, 0);
             SendMessageW(self.hwnd, EM_HIDESELECTION, 1, 0);
             SendMessageW(self.hwnd, EM_SETSEL, 0, -1);
@@ -658,7 +683,12 @@ impl Edit {
                 0,
                 &pf as *const ParaFormat2 as LPARAM,
             );
-            SendMessageW(self.hwnd, EM_EXSETSEL, 0, &sel as *const CharRange as LPARAM);
+            SendMessageW(
+                self.hwnd,
+                EM_EXSETSEL,
+                0,
+                &sel as *const CharRange as LPARAM,
+            );
             SendMessageW(self.hwnd, EM_HIDESELECTION, 0, 0);
             SendMessageW(self.hwnd, WM_SETREDRAW, 1, 0);
             InvalidateRect(self.hwnd, std::ptr::null(), 1);
@@ -667,7 +697,13 @@ impl Edit {
     }
 
     /// Native UTF-16 search using RichEdit's `EM_FINDTEXTEXW`.
-    pub fn find_text(&self, needle: &str, match_case: bool, whole_word: bool, forward: bool) -> Option<(i32, i32)> {
+    pub fn find_text(
+        &self,
+        needle: &str,
+        match_case: bool,
+        whole_word: bool,
+        forward: bool,
+    ) -> Option<(i32, i32)> {
         if needle.is_empty() {
             return None;
         }
@@ -684,7 +720,12 @@ impl Edit {
                 cp_min: 0,
                 cp_max: 0,
             };
-            SendMessageW(self.hwnd, EM_EXGETSEL, 0, &mut cur as *mut CharRange as LPARAM);
+            SendMessageW(
+                self.hwnd,
+                EM_EXGETSEL,
+                0,
+                &mut cur as *mut CharRange as LPARAM,
+            );
 
             let mut ft = FindTextExW {
                 chrg: if forward {
@@ -704,7 +745,12 @@ impl Edit {
                     cp_max: 0,
                 },
             };
-            let pos = SendMessageW(self.hwnd, EM_FINDTEXTEXW, flags, &mut ft as *mut FindTextExW as LPARAM);
+            let pos = SendMessageW(
+                self.hwnd,
+                EM_FINDTEXTEXW,
+                flags,
+                &mut ft as *mut FindTextExW as LPARAM,
+            );
             if pos >= 0 {
                 return Some((ft.chrg_text.cp_min, ft.chrg_text.cp_max));
             }
@@ -730,7 +776,12 @@ impl Edit {
                     cp_max: 0,
                 }
             };
-            let pos2 = SendMessageW(self.hwnd, EM_FINDTEXTEXW, flags, &mut ft as *mut FindTextExW as LPARAM);
+            let pos2 = SendMessageW(
+                self.hwnd,
+                EM_FINDTEXTEXW,
+                flags,
+                &mut ft as *mut FindTextExW as LPARAM,
+            );
             if pos2 >= 0 {
                 Some((ft.chrg_text.cp_min, ft.chrg_text.cp_max))
             } else {
@@ -776,14 +827,7 @@ impl Edit {
     }
 
     /// Change editor + window-caption colours at runtime (never mutates system SetSysColors!).
-    pub fn set_colors(
-        &self,
-        bg: u32,
-        fg: u32,
-        is_dark: bool,
-        caption_bg: u32,
-        caption_fg: u32,
-    ) {
+    pub fn set_colors(&self, bg: u32, fg: u32, is_dark: bool, caption_bg: u32, caption_fg: u32) {
         CURRENT_BG.store(bg, Ordering::Relaxed);
         CURRENT_FG.store(fg, Ordering::Relaxed);
         unsafe {
@@ -817,7 +861,11 @@ impl Edit {
             SetClassLongPtrW(self.hwnd, -10, brush as isize); // GCLP_HBRBACKGROUND
 
             let dark_val: i32 = if is_dark { 1 } else { 0 };
-            let theme_name = utf16_z(if is_dark { "DarkMode_Explorer" } else { "Explorer" });
+            let theme_name = utf16_z(if is_dark {
+                "DarkMode_Explorer"
+            } else {
+                "Explorer"
+            });
             SetWindowTheme(self.hwnd, theme_name.as_ptr(), std::ptr::null());
             DwmSetWindowAttribute(
                 self.hwnd,
@@ -1152,7 +1200,12 @@ impl Edit {
                 if StartPage(hdc) <= 0 {
                     break;
                 }
-                let next = SendMessageW(tmp, EM_FORMATRANGE, 1, &mut fr as *mut FormatRange as LPARAM) as i32;
+                let next = SendMessageW(
+                    tmp,
+                    EM_FORMATRANGE,
+                    1,
+                    &mut fr as *mut FormatRange as LPARAM,
+                ) as i32;
                 EndPage(hdc);
                 if total == 0 || next <= pos || next >= total {
                     break;
@@ -1276,7 +1329,9 @@ unsafe extern "system" fn parent_proc(
                 if len > 0 {
                     let mut buf = vec![0u16; len as usize + 1];
                     DragQueryFileW(hdrop, i, buf.as_mut_ptr(), buf.len() as u32);
-                    paths.push(PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])));
+                    paths.push(PathBuf::from(String::from_utf16_lossy(
+                        &buf[..len as usize],
+                    )));
                 }
             }
             DragFinish(hdrop);
@@ -1331,7 +1386,10 @@ unsafe extern "system" fn edit_proc(
         let ctrl = unsafe { GetKeyState(VK_CONTROL as i32) < 0 };
         if ctrl {
             let delta = ((wparam >> 16) as u16) as i16;
-            ACTION.store(if delta > 0 { ACT_ZOOM_IN } else { ACT_ZOOM_OUT }, Ordering::Relaxed);
+            ACTION.store(
+                if delta > 0 { ACT_ZOOM_IN } else { ACT_ZOOM_OUT },
+                Ordering::Relaxed,
+            );
             return 0;
         }
     }

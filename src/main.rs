@@ -197,7 +197,7 @@ impl Theme {
 
     fn accent(self) -> egui::Color32 {
         match self {
-            Theme::Dark => egui::Color32::from_rgb(0x22, 0xC5, 0x5E),  // Run green
+            Theme::Dark => egui::Color32::from_rgb(0x22, 0xC5, 0x5E), // Run green
             Theme::Light => egui::Color32::from_rgb(0x0F, 0x76, 0x6E), // Deep teal
             Theme::Sepia => egui::Color32::from_rgb(0x9A, 0x5B, 0x13), // Warm amber
         }
@@ -986,9 +986,10 @@ fn setup_fonts(ctx: &egui::Context) {
         }
     }
     if let Ok(data) = std::fs::read("C:\\Windows\\Fonts\\CascadiaMono.ttf") {
-        fonts
-            .font_data
-            .insert("cascadia-mono".into(), egui::FontData::from_owned(data).into());
+        fonts.font_data.insert(
+            "cascadia-mono".into(),
+            egui::FontData::from_owned(data).into(),
+        );
         fonts
             .families
             .entry(egui::FontFamily::Monospace)
@@ -1254,7 +1255,11 @@ impl eframe::App for IronPad {
                             self.need_editor_focus = true;
                         }
                     }
-                    if ui.button("PDF").on_hover_text("Export to PDF (RTL-safe)").clicked() {
+                    if ui
+                        .button("PDF")
+                        .on_hover_text("Export to PDF (RTL-safe)")
+                        .clicked()
+                    {
                         self.export_pdf();
                     }
                     ui.separator();
@@ -1266,10 +1271,8 @@ impl eframe::App for IronPad {
                             )
                             .fill(accent)
                         } else {
-                            egui::Button::new(
-                                egui::RichText::new(t.name()).color(text_primary),
-                            )
-                            .fill(theme.surface_bg())
+                            egui::Button::new(egui::RichText::new(t.name()).color(text_primary))
+                                .fill(theme.surface_bg())
                         };
                         if ui.add(btn).clicked() && self.theme != t {
                             self.theme = t;
@@ -1279,10 +1282,8 @@ impl eframe::App for IronPad {
                     }
                     ui.separator();
                     let wrap_btn = if self.wrap {
-                        egui::Button::new(
-                            egui::RichText::new("Wrap").color(accent_fg).strong(),
-                        )
-                        .fill(accent)
+                        egui::Button::new(egui::RichText::new("Wrap").color(accent_fg).strong())
+                            .fill(accent)
                     } else {
                         egui::Button::new(egui::RichText::new("Wrap").color(text_primary))
                             .fill(theme.surface_bg())
@@ -1294,10 +1295,8 @@ impl eframe::App for IronPad {
                     }
                     let rtl_now = self.tabs[self.active].rtl;
                     let rtl_btn = if rtl_now {
-                        egui::Button::new(
-                            egui::RichText::new("RTL").color(accent_fg).strong(),
-                        )
-                        .fill(accent)
+                        egui::Button::new(egui::RichText::new("RTL").color(accent_fg).strong())
+                            .fill(accent)
                     } else {
                         egui::Button::new(egui::RichText::new("RTL").color(text_primary))
                             .fill(theme.surface_bg())
@@ -1455,7 +1454,8 @@ impl eframe::App for IronPad {
             let mut do_replace = false;
             let mut do_replace_all = false;
             let mut close_find = false;
-            let match_total = count_matches(&self.tab().text, &self.find_needle, self.find_match_case);
+            let match_total =
+                count_matches(&self.tab().text, &self.find_needle, self.find_match_case);
 
             egui::TopBottomPanel::top("find_bar")
                 .frame(
@@ -1655,8 +1655,7 @@ impl eframe::App for IronPad {
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| {
                 let area = ui.max_rect();
-                ui.painter()
-                    .rect_filled(area, 0.0, theme.editor_bg_egui());
+                ui.painter().rect_filled(area, 0.0, theme.editor_bg_egui());
 
                 if let Some(edit) = self.edit.as_ref() {
                     let vis_total = edit.line_count().max(1);
@@ -1664,16 +1663,12 @@ impl eframe::App for IronPad {
                     let (gutter_bg, gutter_fg) = theme.gutter_colors();
                     let font = egui::FontId::monospace((self.font_pt as f32 * 0.85).max(10.0));
                     let digits = logical_total.to_string().len().max(2);
-                    let sample = ui.painter().layout_no_wrap(
-                        "8".repeat(digits),
-                        font.clone(),
-                        gutter_fg,
-                    );
+                    let sample =
+                        ui.painter()
+                            .layout_no_wrap("8".repeat(digits), font.clone(), gutter_fg);
                     gutter_w = (sample.size().x + 24.0).max(42.0);
-                    let gutter_rect = egui::Rect::from_min_size(
-                        area.min,
-                        egui::vec2(gutter_w, area.height()),
-                    );
+                    let gutter_rect =
+                        egui::Rect::from_min_size(area.min, egui::vec2(gutter_w, area.height()));
                     ui.painter().rect_filled(gutter_rect, 0.0, gutter_bg);
                     ui.painter().line_segment(
                         [gutter_rect.right_top(), gutter_rect.right_bottom()],
@@ -1689,7 +1684,9 @@ impl eframe::App for IronPad {
                     for vis_line in first..vis_total {
                         let (_, ly) = edit.line_pos(vis_line);
                         if ly < -16 {
-                            if vis_line > first && edit.is_logical_line_start(edit.line_start_index(vis_line)) {
+                            if vis_line > first
+                                && edit.is_logical_line_start(edit.line_start_index(vis_line))
+                            {
                                 logical_num += 1;
                             }
                             continue;
@@ -1886,13 +1883,21 @@ mod tests {
 
     #[test]
     fn case_insensitive_replace_handles_ascii() {
-        assert_eq!(replace_case_insensitive("Foo foo FOO", "foo", "bar"), "bar bar bar");
+        assert_eq!(
+            replace_case_insensitive("Foo foo FOO", "foo", "bar"),
+            "bar bar bar"
+        );
     }
 
     #[test]
     fn colorref_orders_bgr() {
         assert_eq!(
-            colorref(Color { r: 0x11, g: 0x22, b: 0x33, a: 0xFF }),
+            colorref(Color {
+                r: 0x11,
+                g: 0x22,
+                b: 0x33,
+                a: 0xFF
+            }),
             0x0033_2211
         );
     }
