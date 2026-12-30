@@ -2,11 +2,18 @@
 !define APPNAME "IronPad"
 !define APPID "IronPad.Document"
 !define APPICON "$INSTDIR\file-icon.ico"
+!define APP_EXE_ICON "$INSTDIR\ironpad.exe,0"
+!ifndef OUTFILE
+  !define OUTFILE "..\IronPad-Setup.exe"
+!endif
+!ifndef INSTALLDIR
+  !define INSTALLDIR "$LOCALAPPDATA\Programs\IronPad"
+!endif
 Name "${APPNAME}"
-OutFile "..\IronPad-Setup.exe"
+OutFile "${OUTFILE}"
 Icon "..\assets\icon.ico"
 UninstallIcon "..\assets\icon.ico"
-InstallDir "$LOCALAPPDATA\Programs\IronPad"
+InstallDir "${INSTALLDIR}"
 RequestExecutionLevel user
 Page Directory
 Page InstFiles

@@ -314,13 +314,30 @@ class MainActivity : AppCompatActivity() {
     private fun readUri(uri: Uri) {
         try {
             contentResolver.openInputStream(uri)?.use { stream ->
-                editor.setText(stream.bufferedReader().readText())
+                val bytes = stream.readBytes()
+                val name = displayName(uri)
+                val extracted = DocExtract.extract(name, bytes)
+                editor.setText(extracted ?: String(bytes, Charsets.UTF_8))
                 currentUri = uri
-                supportActionBar?.title = uri.lastPathSegment ?: "IronPad"
+                supportActionBar?.title = name
                 updateLineNumbers()
                 updateStatus()
             }
+        } catch (e: Exception) {
+            status.text = "Open failed: ${e.message ?: e.javaClass.simpleName}"
+        }
+    }
+
+    private fun displayName(uri: Uri): String {
+        try {
+            contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val n = c.getString(0)
+                    if (!n.isNullOrBlank()) return n
+                }
+            }
         } catch (_: Exception) { }
+        return uri.lastPathSegment ?: "file"
     }
 
     private fun writeUri(uri: Uri, makeCurrent: Boolean) {

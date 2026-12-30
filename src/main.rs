@@ -12,6 +12,7 @@
 //! egui is pinned to 0.31 on purpose: 0.35+ ships a new renderer (vello) that
 //! wedges the OpenGL driver on this machine.
 
+mod doc;
 mod win_edit;
 
 use std::path::PathBuf;
@@ -475,9 +476,23 @@ impl IronPad {
             self.switch_to(i);
             return;
         }
-        match std::fs::read(&path) {
-            Ok(bytes) => {
-                let raw = String::from_utf8_lossy(&bytes).into_owned();
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => {
+                self.set_notice(format!("Open failed: {e}"), true);
+                return;
+            }
+        };
+        let (raw, notice): (String, Option<String>) = match doc::extract(&path, &bytes) {
+            Some(Ok(t)) => (t, None),
+            Some(Err(e)) => {
+                self.set_notice(format!("Open failed: {e}"), true);
+                return;
+            }
+            None => (String::from_utf8_lossy(&bytes).into_owned(), None),
+        };
+        {
+            {
                 let s = normalize_newlines(&raw);
                 let rtl = looks_persian(&s);
                 // Replace the sole untouched empty Untitled tab instead of leaving clutter.
@@ -507,8 +522,10 @@ impl IronPad {
                 }
                 self.push_to_editor(s, rtl);
                 self.need_editor_focus = true;
+                if let Some(n) = notice {
+                    self.set_notice(n, false);
+                }
             }
-            Err(e) => self.set_notice(format!("Open failed: {e}"), true),
         }
     }
 
@@ -521,6 +538,7 @@ impl IronPad {
                     "py", "log", "yaml", "yml", "ini", "conf",
                 ],
             )
+            .add_filter("Documents", &["docx", "epub", "pdf"])
             .add_filter("All files", &["*"])
             .pick_file()
         {
