@@ -551,7 +551,7 @@ internal object PdfReader {
                 if (t.isNotEmpty()) { if (out.isNotEmpty()) out.append("\n\n"); out.append(t) }
             }
             if (out.isBlank()) throw IllegalArgumentException("pdf: no extractable text (scanned or image-only)")
-            return out.toString()
+            return fixRtl(out.toString())
         }
         val out = StringBuilder()
         for (pn in pages) {
@@ -594,6 +594,70 @@ internal object PdfReader {
             }
         }
         if (out.isBlank()) throw IllegalArgumentException("pdf: no extractable text (scanned or image-only)")
-        return out.toString()
+        return fixRtl(out.toString())
+    }
+
+    private fun normalizeArabic(s: String): String =
+        java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFKC)
+
+    private fun isRtlChar(c: Char): Boolean {
+        val u = c.code
+        if (u in 0x0660..0x0669 || u in 0x06F0..0x06F9) return false
+        return u in 0x0590..0x05FF || u in 0x0600..0x06FF || u in 0x0700..0x08FF ||
+            u in 0xFB50..0xFDFF || u in 0xFE70..0xFEFF
+    }
+
+    private fun countOcc(hay: String, needle: String): Int {
+        if (needle.isEmpty()) return 0
+        var n = 0
+        var i = 0
+        while (true) {
+            val k = hay.indexOf(needle, i)
+            if (k < 0) break
+            n++
+            i = k + needle.length
+        }
+        return n
+    }
+
+    // +1 for a common Persian bigram, -1 for its mirror image
+    private fun rtlScore(t: String): Int {
+        val common = arrayOf("ان", "را", "به", "در", "می", "ها", "از", "با", "که", "تا", "بر", "ین", "ست", "گر", "ار", "ون", "ود", "ده", "دا")
+        var sc = 0
+        for (bg in common) {
+            sc += countOcc(t, bg) - countOcc(t, bg.reversed())
+        }
+        return sc
+    }
+
+    // visual-order line -> logical order: reverse run order, reverse RTL runs
+    private fun flipLine(line: String): String {
+        if (line.none { isRtlChar(it) }) return line
+        val kinds = ArrayList<Int>()
+        val runs = ArrayList<StringBuilder>()
+        for (ch in line) {
+            val k = if (ch.isWhitespace()) 2 else if (isRtlChar(ch) || !ch.isLetterOrDigit()) 0 else 1
+            if (kinds.isNotEmpty() && kinds[kinds.size - 1] == k) {
+                runs[runs.size - 1].append(ch)
+            } else {
+                kinds.add(k)
+                runs.add(StringBuilder().append(ch))
+            }
+        }
+        val sb = StringBuilder()
+        for (j in runs.indices.reversed()) {
+            if (kinds[j] == 0) sb.append(runs[j].toString().reversed()) else sb.append(runs[j])
+        }
+        return sb.toString()
+    }
+
+    // PDF writers that skip bidi store RTL lines in visual order; reading them
+    // back in a bidi-aware TextView shows mirrored text. Flip when the document
+    // as a whole scores as reversed.
+    private fun fixRtl(text: String): String {
+        val norm = normalizeArabic(text)
+        if (rtlScore(norm) >= -10) return norm
+        val flipped = text.split("\n").joinToString("\n") { flipLine(it) }
+        return normalizeArabic(flipped)
     }
 }

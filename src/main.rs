@@ -14,6 +14,7 @@
 
 mod doc;
 mod pdfread;
+mod pres_forms;
 mod win_edit;
 
 use std::path::PathBuf;
