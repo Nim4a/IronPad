@@ -37,8 +37,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     ES_NOHIDESEL, ES_WANTRETURN, EnumWindows, GWLP_WNDPROC, GetClientRect, GetWindowTextLengthW,
     GetWindowThreadProcessId, HWND_TOP, IsWindowVisible, MB_ICONWARNING, MB_YESNOCANCEL,
     MessageBoxW, SWP_NOACTIVATE, SendMessageW, SetClassLongPtrW, SetWindowLongPtrW, SetWindowPos,
-    WM_DROPFILES, WM_ERASEBKGND, WM_KEYDOWN, WM_MOUSEWHEEL, WM_SETREDRAW, WM_SETTEXT, WS_CHILD, WS_HSCROLL,
-    WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    WM_DROPFILES, WM_ERASEBKGND, WM_KEYDOWN, WM_MOUSEWHEEL, WM_SETREDRAW, WM_SETTEXT, WS_CHILD,
+    WS_HSCROLL, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
 /// Actions the native editor asks the app to perform.
