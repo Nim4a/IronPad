@@ -334,7 +334,11 @@ pub fn parse_objects(bytes: &[u8]) -> BTreeMap<u32, Obj> {
                 None => bytes.len(),
             };
         } else {
-            obj_end = dict_end;
+            // non-dictionary object (array, string, number): run to endobj
+            obj_end = match after(&bytes[body_start..], b"endobj") {
+                Some(r) => body_start + r,
+                None => bytes.len(),
+            };
         }
         // skip to endobj if present
         if let Some(r) = after(&bytes[obj_end..bytes.len().min(obj_end + 64)], b"endobj") {
@@ -544,6 +548,8 @@ fn ascii85_decode(d: &[u8]) -> Vec<u8> {
 pub struct PdfFont {
     pub cmap: HashMap<u32, String>,
     pub width_code: usize, // bytes per code (2 for Identity-H etc.)
+    pub widths: HashMap<u32, f32>,
+    pub default_width: f32,
 }
 
 impl PdfFont {
@@ -732,6 +738,154 @@ fn trim_str(s: &str) -> &str {
 }
 
 /// Build the font table for a page's /Resources/Font dictionary.
+/// Parse a /W array: `c [w1 w2 ...]` runs or `c1 c2 w` ranges (widths in 1/1000 em).
+fn parse_widths(src: &[u8], out: &mut HashMap<u32, f32>) {
+    let mut i = 0usize;
+    let n = src.len();
+    let mut nums: Vec<f32> = Vec::new();
+    while i < n {
+        let c = src[i];
+        if c == b'[' {
+            // widths for a single code start
+            if let Some(&first) = nums.last() {
+                let mut code = first as u32;
+                i += 1;
+                loop {
+                    while i < n && src[i].is_ascii_whitespace() {
+                        i += 1;
+                    }
+                    if i >= n || src[i] == b']' {
+                        i += 1;
+                        break;
+                    }
+                    let s0 = i;
+                    while i < n && !src[i].is_ascii_whitespace() && src[i] != b']' {
+                        i += 1;
+                    }
+                    if let Ok(v) = std::str::from_utf8(&src[s0..i])
+                        .unwrap_or("")
+                        .parse::<f32>()
+                    {
+                        out.insert(code, v);
+                    }
+                    code += 1;
+                }
+                nums.clear();
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if c.is_ascii_digit() || c == b'-' || c == b'.' {
+            let s0 = i;
+            i += 1;
+            while i < n && (src[i].is_ascii_digit() || src[i] == b'.' || src[i] == b'-') {
+                i += 1;
+            }
+            if let Ok(v) = std::str::from_utf8(&src[s0..i])
+                .unwrap_or("")
+                .parse::<f32>()
+            {
+                nums.push(v);
+                if nums.len() > 3 {
+                    nums.remove(0);
+                }
+                // c1 c2 w  (three plain numbers in a row, no bracket)
+                if nums.len() == 3 && src.get(i) != Some(&b'[') && nums[1] >= nums[0] {
+                    let (c1, c2, w) = (nums[0] as u32, nums[1] as u32, nums[2]);
+                    if c2 - c1 <= 65536 {
+                        for code in c1..=c2 {
+                            out.insert(code, w);
+                        }
+                    }
+                    nums.clear();
+                }
+            }
+            continue;
+        }
+        i += 1;
+    }
+}
+
+/// Advance width of the codes in `buf`, in text-space units (fontsize * hscale applied).
+fn advance_of(font: Option<&PdfFont>, buf: &[u8], fontsize: f32, hscale: f32) -> f32 {
+    let (wc, dw) = match font {
+        Some(f) => (f.width_code, f.default_width),
+        None => (1, 500.0),
+    };
+    let mut total = 0f32;
+    let mut i = 0usize;
+    while i + wc <= buf.len() {
+        let code = if wc == 2 {
+            ((buf[i] as u32) << 8) | buf[i + 1] as u32
+        } else {
+            buf[i] as u32
+        };
+        let w = font
+            .and_then(|f| f.widths.get(&code).copied())
+            .unwrap_or(dw);
+        total += w;
+        i += wc;
+    }
+    total / 1000.0 * fontsize * hscale
+}
+
+/// Widths live on the CIDFont, reached through /DescendantFonts (usually an
+/// inline dict inside the array: /DescendantFonts [ << ... /W [...] >> ]).
+fn font_widths(objs: &BTreeMap<u32, Obj>, fo: &Obj) -> (HashMap<u32, f32>, f32) {
+    let mut widths = HashMap::new();
+    let mut dw = 1000.0f32;
+    // candidate dictionaries to look for /W and /DW in
+    let mut dicts: Vec<Vec<(String, Vec<u8>)>> = vec![fo.dict.clone()];
+    if fo.get("W").is_none() {
+        if let Some(df) = fo.get("DescendantFonts") {
+            // resolve to the array text
+            let mut t: Vec<u8> = trim_tok(df).to_vec();
+            if let Some(r) = parse_ref(trim_tok(df)) {
+                if let Some(o) = objs.get(&r) {
+                    t = o.raw.clone();
+                }
+            }
+            if let Some(pos) = t.windows(2).position(|w| w == b"<<") {
+                if let Some(end) = skip_dict(&t, pos) {
+                    if end >= pos + 4 {
+                        dicts.push(parse_dict(&t[pos + 2..end - 2]));
+                    }
+                }
+            }
+            // or a plain ref to the CIDFont object
+            if let Some(r) = parse_ref(trim_tok(df)) {
+                if let Some(o) = objs.get(&r) {
+                    if !o.dict.is_empty() {
+                        dicts.push(o.dict.clone());
+                    }
+                }
+            }
+        }
+    }
+    for d in &dicts {
+        for (k, v) in d {
+            if k == "DW" {
+                if let Ok(x) = String::from_utf8_lossy(trim_tok(v)).trim().parse::<f32>() {
+                    dw = x;
+                }
+            }
+            if k == "W" {
+                let t = trim_tok(v);
+                if let Some(r) = parse_ref(t) {
+                    let o = objs.get(&r);
+                    if let Some(o) = o {
+                        parse_widths(trim_tok(&o.raw), &mut widths);
+                    }
+                } else {
+                    parse_widths(t, &mut widths);
+                }
+            }
+        }
+    }
+    (widths, dw)
+}
+
 fn page_fonts(objs: &BTreeMap<u32, Obj>, resources: &Obj) -> HashMap<String, PdfFont> {
     let mut out = HashMap::new();
     let Some(font_val) = resources.get("Font") else {
@@ -764,11 +918,14 @@ fn page_fonts(objs: &BTreeMap<u32, Obj>, resources: &Obj) -> HashMap<String, Pdf
                 }
             }
         }
+        let (widths, default_width) = font_widths(objs, fo);
         out.insert(
             name.clone(),
             PdfFont {
                 cmap,
                 width_code: if is_cid { 2 } else { 1 },
+                widths,
+                default_width,
             },
         );
     }
@@ -777,9 +934,31 @@ fn page_fonts(objs: &BTreeMap<u32, Obj>, resources: &Obj) -> HashMap<String, Pdf
 
 // ---------- page text ----------
 
+/// One positioned text run: x/y are the text-matrix translation of the BT block,
+/// followed by its advance width and font size (both in text space).
+type TextBlock = (f32, f32, String, f32, f32);
+
 fn pdf_page_text(content: &[u8], fonts: &HashMap<String, PdfFont>) -> String {
+    pdf_page_text_collect(content, fonts).0
+}
+
+/// Extract a page's text the legacy (stream order) way and also keep every
+/// positioned text block so the page can be rebuilt in reading order when the
+/// file stores RTL text in visual order.
+fn pdf_page_text_collect(
+    content: &[u8],
+    fonts: &HashMap<String, PdfFont>,
+) -> (String, Vec<TextBlock>) {
     let mut out = String::new();
+    let mut blocks: Vec<TextBlock> = Vec::new();
+    let mut block: Option<TextBlock> = None;
     let mut cur: Option<String> = None;
+    let mut cur_x = 0f32;
+    let mut cur_y = 0f32;
+    let mut leading = 0f32;
+    let mut font_size = 12f32;
+    let mut hscale = 1f32;
+    let mut nums: Vec<f32> = Vec::new();
     let mut i = 0usize;
     let n = content.len();
     // pending text-showing operands: last (Tj/TJ) string or array bytes
@@ -818,6 +997,48 @@ fn pdf_page_text(content: &[u8], fonts: &HashMap<String, PdfFont>) -> String {
                 LAST_NAME.with(|ln| *ln.borrow_mut() = Some(name));
                 i = e;
             }
+            b'0'..=b'9' | b'-' | b'.' => {
+                let s = i;
+                let mut e = i + 1;
+                while e < n
+                    && (content[e].is_ascii_digit()
+                        || content[e] == b'.'
+                        || content[e] == b'-'
+                        || content[e] == b'+')
+                {
+                    e += 1;
+                }
+                if let Ok(v) = std::str::from_utf8(&content[s..e])
+                    .unwrap_or("")
+                    .parse::<f32>()
+                {
+                    nums.push(v);
+                    if nums.len() > 8 {
+                        nums.remove(0);
+                    }
+                }
+                i = e;
+            }
+            b'B' => {
+                if content.get(i..i + 2) == Some(b"BT") {
+                    block = Some((cur_x, cur_y, String::new(), 0.0, 0.0));
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+            }
+            b'E' => {
+                if content.get(i..i + 2) == Some(b"ET") {
+                    if let Some(b) = block.take() {
+                        if !b.2.trim().is_empty() {
+                            blocks.push(b);
+                        }
+                    }
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+            }
             b'T' => {
                 let op = content.get(i..i + 2);
                 match op {
@@ -826,10 +1047,60 @@ fn pdf_page_text(content: &[u8], fonts: &HashMap<String, PdfFont>) -> String {
                         if let Some(f) = fname {
                             cur = Some(f);
                         }
+                        if let Some(v) = nums.last() {
+                            font_size = *v;
+                        }
                         i += 2;
                         continue;
                     }
-                    Some(b"Tm") | Some(b"Td") | Some(b"TD") | Some(b"T*") => {
+                    Some(b"Tm") => {
+                        if nums.len() >= 6 {
+                            hscale = (nums[nums.len() - 6].powi(2) + nums[nums.len() - 5].powi(2))
+                                .sqrt();
+                            if hscale == 0.0 {
+                                hscale = 1.0;
+                            }
+                        }
+                        if nums.len() >= 2 {
+                            cur_x = nums[nums.len() - 2];
+                            cur_y = nums[nums.len() - 1];
+                        }
+                        if let Some(b) = block.as_mut() {
+                            if b.2.is_empty() {
+                                b.0 = cur_x;
+                                b.1 = cur_y;
+                            }
+                        }
+                        i += 2;
+                        last_was_tm_or_td = true;
+                        continue;
+                    }
+                    Some(b"Td") | Some(b"TD") => {
+                        if nums.len() >= 2 {
+                            cur_x += nums[nums.len() - 2];
+                            cur_y += nums[nums.len() - 1];
+                            if op == Some(b"TD") {
+                                leading = -nums[nums.len() - 1];
+                            }
+                        }
+                        if let Some(b) = block.as_mut() {
+                            if b.2.is_empty() {
+                                b.0 = cur_x;
+                                b.1 = cur_y;
+                            }
+                        }
+                        i += 2;
+                        last_was_tm_or_td = true;
+                        continue;
+                    }
+                    Some(b"T*") => {
+                        cur_y -= if leading != 0.0 { leading } else { 12.0 };
+                        if let Some(b) = block.as_mut() {
+                            if b.2.is_empty() {
+                                b.0 = cur_x;
+                                b.1 = cur_y;
+                            }
+                        }
                         i += 2;
                         last_was_tm_or_td = true;
                         continue;
@@ -843,6 +1114,17 @@ fn pdf_page_text(content: &[u8], fonts: &HashMap<String, PdfFont>) -> String {
                             let decoded =
                                 decode_with(cur.as_ref().and_then(|k| fonts.get(k)), &buf);
                             out.push_str(&decoded);
+                            let adv = advance_of(
+                                cur.as_ref().and_then(|k| fonts.get(k)),
+                                &buf,
+                                font_size,
+                                hscale,
+                            );
+                            if let Some(b) = block.as_mut() {
+                                b.2.push_str(&decoded);
+                                b.3 += adv;
+                                b.4 = font_size * hscale;
+                            }
                             buf.clear();
                         }
                         last_was_tm_or_td = false;
@@ -859,8 +1141,24 @@ fn pdf_page_text(content: &[u8], fonts: &HashMap<String, PdfFont>) -> String {
     if !buf.is_empty() {
         let decoded = decode_with(cur.as_ref().and_then(|k| fonts.get(k)), &buf);
         out.push_str(&decoded);
+        let adv = advance_of(
+            cur.as_ref().and_then(|k| fonts.get(k)),
+            &buf,
+            font_size,
+            hscale,
+        );
+        if let Some(b) = block.as_mut() {
+            b.2.push_str(&decoded);
+            b.3 += adv;
+            b.4 = font_size * hscale;
+        }
     }
-    out
+    if let Some(b) = block.take() {
+        if !b.2.trim().is_empty() {
+            blocks.push(b);
+        }
+    }
+    (out, blocks)
 }
 
 fn decode_with(font: Option<&PdfFont>, buf: &[u8]) -> String {
@@ -956,6 +1254,189 @@ fn read_hex(c: &[u8], start: usize) -> (Vec<u8>, usize) {
     (raw, i)
 }
 
+fn is_rtl_char(c: char) -> bool {
+    let u = c as u32;
+    // Arabic-Indic / Extended Arabic-Indic digits are numeric, not RTL letters
+    if (0x0660..=0x0669).contains(&u) || (0x06F0..=0x06F9).contains(&u) {
+        return false;
+    }
+    matches!(u, 0x0590..=0x05FF | 0x0600..=0x06FF | 0x0700..=0x08FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF)
+}
+
+/// Fold Arabic presentation forms (pre-shaped glyphs) to base letters.
+fn normalize_arabic(text: &str) -> String {
+    if !text
+        .chars()
+        .any(|c| (0xFB50..=0xFDFF).contains(&(c as u32)) || (0xFE70..=0xFEFF).contains(&(c as u32)))
+    {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match crate::pres_forms::decompose(c) {
+            Some(d) => out.push_str(d),
+            None => out.push(c),
+        }
+    }
+    out
+}
+
+/// Score how much a Persian/Arabic sample reads as normal logical-order text:
+/// every common bigram counts +1, its mirror image counts -1.
+fn rtl_orientation_score(text: &str) -> i32 {
+    const COMMON: &[&str] = &[
+        "ان", "را", "به", "در", "می", "ها", "از", "با", "که", "تا", "بر", "ین", "ست", "گر", "ار",
+        "ون", "ود", "ده", "دا",
+    ];
+    let mut score = 0;
+    for bg in COMMON {
+        let rev: String = bg.chars().rev().collect();
+        score += text.matches(*bg).count() as i32;
+        score -= text.matches(rev.as_str()).count() as i32;
+    }
+    score
+}
+
+/// Turn a visual-order line into logical order: split it into RTL runs and
+/// non-RTL runs (latin letters, digits, spaces), reverse the run order and
+/// reverse the characters inside each RTL run.
+fn flip_visual_line(line: &str) -> String {
+    if !line.chars().any(is_rtl_char) {
+        return line.to_string();
+    }
+    // 0 = RTL-ish (letters + punctuation), 1 = LTR (latin letters/digits), 2 = space
+    let class = |c: char| -> u8 {
+        if c.is_whitespace() {
+            2
+        } else if is_rtl_char(c) || !c.is_alphanumeric() {
+            0
+        } else {
+            1
+        }
+    };
+    let mut runs: Vec<(u8, String)> = Vec::new();
+    for c in line.chars() {
+        let k = class(c);
+        match runs.last_mut() {
+            Some((rk, s)) if *rk == k => s.push(c),
+            _ => runs.push((k, c.to_string())),
+        }
+    }
+    runs.reverse();
+    let mut out = String::with_capacity(line.len());
+    for (k, s) in runs {
+        if k == 0 {
+            out.extend(s.chars().rev());
+        } else {
+            out.push_str(&s);
+        }
+    }
+    out
+}
+
+/// Normalize presentation forms and put visual-order RTL lines back into
+/// logical order when the document as a whole reads backwards.
+fn fix_rtl_lines(text: &str) -> String {
+    let normalized = normalize_arabic(text);
+    if rtl_orientation_score(&normalized) >= -10 {
+        return normalized;
+    }
+    // Flip before folding presentation forms: a lam-alef ligature is one glyph
+    // that becomes two letters, so it must be reversed as a glyph first.
+    let flipped = text
+        .lines()
+        .map(flip_visual_line)
+        .collect::<Vec<_>>()
+        .join("\n");
+    normalize_arabic(&flipped)
+}
+
+/// Rebuild a page from positioned blocks: group them into lines by y (top to
+/// bottom) and, for visual-order RTL documents, order each line right to left
+/// and flip every run back to logical order. Word spaces come from the gap
+/// between a glyph's advance and the next glyph's x position.
+fn assemble_blocks(blocks: &[TextBlock], flip: bool) -> String {
+    if blocks.is_empty() {
+        return String::new();
+    }
+    let mut order: Vec<usize> = (0..blocks.len()).collect();
+    order.sort_by(|&a, &b| {
+        blocks[b]
+            .1
+            .partial_cmp(&blocks[a].1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let mut lines: Vec<Vec<usize>> = Vec::new();
+    let mut line_y = f32::NAN;
+    for idx in order {
+        let y = blocks[idx].1;
+        if lines.is_empty() || (line_y - y).abs() > 5.0 {
+            lines.push(vec![idx]);
+            line_y = y;
+        } else if let Some(l) = lines.last_mut() {
+            l.push(idx);
+        }
+    }
+    let mut page = String::new();
+    for line in lines {
+        let mut ids = line;
+        ids.retain(|&id| blocks[id].0 >= -50.0 && blocks[id].0 <= 3000.0);
+        ids.sort_by(|&a, &b| {
+            let (xa, xb) = (blocks[a].0, blocks[b].0);
+            if flip {
+                xb.partial_cmp(&xa).unwrap_or(std::cmp::Ordering::Equal)
+            } else {
+                xa.partial_cmp(&xb).unwrap_or(std::cmp::Ordering::Equal)
+            }
+        });
+        // glyph-level files carry no space glyph: words are separated by an x
+        // gap. Use the line's own median glyph step as the unit of measure.
+        let mut steps: Vec<f32> = Vec::new();
+        for w in ids.windows(2) {
+            let d = (blocks[w[0]].0 - blocks[w[1]].0).abs();
+            if d > 0.0 && d < 200.0 {
+                steps.push(d);
+            }
+        }
+        steps.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let typical = if steps.is_empty() {
+            0.0
+        } else {
+            steps[steps.len() / 2]
+        };
+        let mut text = String::new();
+        let mut prev_x: Option<f32> = None;
+        for id in ids {
+            let (x, _, ref raw, _, _) = blocks[id];
+            if raw.trim().is_empty() {
+                continue;
+            }
+            if flip {
+                if let Some(px) = prev_x {
+                    let gap = (px - x).abs();
+                    if typical > 0.5 && gap > typical * 1.95 && !text.ends_with(' ') {
+                        text.push(' ');
+                    }
+                }
+                prev_x = Some(x);
+            }
+            let t = if flip {
+                flip_visual_line(raw)
+            } else {
+                raw.clone()
+            };
+            text.push_str(t.trim());
+        }
+        if !text.trim().is_empty() {
+            if !page.is_empty() {
+                page.push('\n');
+            }
+            page.push_str(text.trim());
+        }
+    }
+    page
+}
+
 /// Extract text for every page of a PDF in page-tree order.
 pub fn pdf(bytes: &[u8]) -> Result<String, String> {
     if !bytes.starts_with(b"%PDF") {
@@ -998,10 +1479,11 @@ pub fn pdf(bytes: &[u8]) -> Result<String, String> {
         return if out.trim().is_empty() {
             Err("pdf: no extractable text (scanned or image-only)".into())
         } else {
-            Ok(out)
+            Ok(fix_rtl_lines(&out))
         };
     }
     let mut out = String::new();
+    let mut pages_blocks: Vec<Vec<TextBlock>> = Vec::new();
     for pn in pages {
         let Some(page) = objs.get(&pn) else { continue };
         // resources (inherit from parent if absent)
@@ -1061,11 +1543,13 @@ pub fn pdf(bytes: &[u8]) -> Result<String, String> {
             }
         }
         let mut page_out = String::new();
+        let mut page_blocks: Vec<TextBlock> = Vec::new();
         for cn in contents {
             let Some(co) = objs.get(&cn) else { continue };
             let Some(data) = &co.stream else { continue };
             let dec = decode_stream(co, data).unwrap_or_else(|_| data.clone());
-            let t = pdf_page_text(&dec, &fonts);
+            let (t, blocks) = pdf_page_text_collect(&dec, &fonts);
+            page_blocks.extend(blocks);
             if !t.trim().is_empty() {
                 if !page_out.is_empty() && !page_out.ends_with('\n') {
                     page_out.push('\n');
@@ -1073,6 +1557,7 @@ pub fn pdf(bytes: &[u8]) -> Result<String, String> {
                 page_out.push_str(t.trim());
             }
         }
+        pages_blocks.push(page_blocks);
         if !page_out.trim().is_empty() {
             if !out.is_empty() {
                 out.push_str("\n\n");
@@ -1081,10 +1566,28 @@ pub fn pdf(bytes: &[u8]) -> Result<String, String> {
         }
     }
     if out.trim().is_empty() {
-        Err("pdf: no extractable text (scanned or image-only)".into())
-    } else {
-        Ok(out)
+        return Err("pdf: no extractable text (scanned or image-only)".into());
     }
+    let normalized = normalize_arabic(&out);
+    if rtl_orientation_score(&normalized) >= -10 {
+        return Ok(normalized);
+    }
+    // Visual-order RTL document: rebuild every page from positioned blocks so
+    // lines come out top-to-bottom and each line reads right-to-left.
+    let mut rebuilt = String::new();
+    for blocks in &pages_blocks {
+        let t = assemble_blocks(blocks, true);
+        if !t.trim().is_empty() {
+            if !rebuilt.is_empty() {
+                rebuilt.push_str("\n\n");
+            }
+            rebuilt.push_str(t.trim());
+        }
+    }
+    if rebuilt.trim().is_empty() {
+        return Ok(fix_rtl_lines(&out));
+    }
+    Ok(normalize_arabic(&rebuilt))
 }
 
 fn collect_pages(objs: &BTreeMap<u32, Obj>, node: u32, out: &mut Vec<u32>, depth: u32) {
@@ -1126,5 +1629,55 @@ impl Obj {
     }
     pub fn get_dbg(&self, k: &str) -> Option<Vec<u8>> {
         self.get(k).map(|x| x.to_vec())
+    }
+}
+
+#[cfg(test)]
+mod rtl_order_tests {
+    use super::{fix_rtl_lines, flip_visual_line, normalize_arabic, rtl_orientation_score};
+
+    #[test]
+    fn reverses_visual_row_rtl_pdf_lines() {
+        // visual (left-to-right) glyph order of a longer Persian line
+        let logical = "این یک متن درست فارسی است که باید سر جایش بماند و برعکس نشود";
+        let logical: String = format!("{logical} {logical}");
+        let visual: String = logical.chars().rev().collect();
+        assert_eq!(fix_rtl_lines(&visual), logical);
+    }
+
+    #[test]
+    fn folds_lam_alef_ligature_when_flipping() {
+        // "م" + lam-alef ligature + "س" + "ا" is the visual row for "اسلام"
+        let visual = "\u{0645}\u{FEFC}\u{0633}\u{0627}";
+        assert_eq!(
+            normalize_arabic(&flip_visual_line(visual)),
+            "\u{0627}\u{0633}\u{0644}\u{0627}\u{0645}"
+        );
+    }
+
+    #[test]
+    fn keeps_latin_and_digits_free_of_reversal() {
+        let visual = "\u{0645}\u{0644}\u{0627} 123 IronPad";
+        assert_eq!(
+            flip_visual_line(visual),
+            "IronPad 123 \u{0627}\u{0644}\u{0645}"
+        );
+    }
+
+    #[test]
+    fn leaves_latin_only_lines_alone() {
+        assert_eq!(flip_visual_line("Hello 42 world"), "Hello 42 world");
+    }
+
+    #[test]
+    fn leaves_proper_logical_text_untouched() {
+        // a correctly encoded PDF: logical order, so it must not be flipped
+        let one = "این یک متن درست فارسی است که باید سر جایش بماند و برعکس نشود";
+        let logical: String = format!("{one} {one} {one}");
+        assert!(rtl_orientation_score(&logical) > 0);
+        assert_eq!(fix_rtl_lines(&logical), logical);
+        let backwards: String = logical.chars().rev().collect();
+        assert!(rtl_orientation_score(&backwards) < 0);
+        assert_eq!(fix_rtl_lines(&backwards), logical);
     }
 }
