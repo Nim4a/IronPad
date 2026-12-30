@@ -37,7 +37,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     ES_NOHIDESEL, ES_WANTRETURN, EnumWindows, GWLP_WNDPROC, GetClientRect, GetWindowTextLengthW,
     GetWindowThreadProcessId, HWND_TOP, IsWindowVisible, MB_ICONWARNING, MB_YESNOCANCEL,
     MessageBoxW, SWP_NOACTIVATE, SendMessageW, SetClassLongPtrW, SetWindowLongPtrW, SetWindowPos,
-    WM_DROPFILES, WM_ERASEBKGND, WM_KEYDOWN, WM_MOUSEWHEEL, WM_SETREDRAW, WS_CHILD, WS_HSCROLL,
+    WM_DROPFILES, WM_ERASEBKGND, WM_KEYDOWN, WM_MOUSEWHEEL, WM_SETREDRAW, WM_SETTEXT, WS_CHILD, WS_HSCROLL,
     WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
@@ -96,6 +96,7 @@ const EM_HIDESELECTION: u32 = 0x043F;
 const EM_SETBKGNDCOLOR: u32 = 0x0443;
 const EM_SETCHARFORMAT: u32 = 0x0444;
 const EM_SETPARAFORMAT: u32 = 0x0447;
+const EM_GETPARAFORMAT: u32 = 0x043D;
 const EM_SETTARGETDEVICE: u32 = 0x0448;
 const EM_GETTEXTRANGE: u32 = 0x044B;
 const EM_GETTEXTLENGTHEX: u32 = 0x045F;
@@ -126,6 +127,9 @@ const FR_WHOLEWORD: usize = 0x0002;
 const FR_MATCHCASE: usize = 0x0004;
 
 const PFM_RTLPARA: u32 = 0x0001_0000;
+const PFM_ALIGNMENT: u32 = 0x0000_0008;
+const PFA_LEFT: u16 = 1;
+const PFA_RIGHT: u16 = 2;
 const PFE_RTLPARA: u16 = 0x0001;
 
 const TOM_SUSPEND: i32 = -9_999_995;
@@ -433,8 +437,6 @@ impl Edit {
             // RichEdit uses CR internally for paragraphs.
             let wide = utf16_z(&text.replace("\r\n", "\n").replace('\n', "\r"));
             SendMessageW(self.hwnd, EM_SETSEL, 0, -1);
-            SendMessageW(self.hwnd, EM_REPLACESEL, 0, wide.as_ptr() as LPARAM);
-
             let fmt = CharFormat {
                 dw_mask: CFM_COLOR | CFM_BACKCOLOR,
                 dw_effects: 0,
@@ -442,18 +444,17 @@ impl Edit {
                 cr_back_color: bg,
                 ..Default::default()
             };
+            // Set the default format BEFORE inserting: inserted text inherits it, so no
+            // whole-document SCF_ALL pass is needed (that pass took ~9s on 28k chars).
             SendMessageW(
                 self.hwnd,
                 EM_SETCHARFORMAT,
                 SCF_DEFAULT,
                 &fmt as *const CharFormat as LPARAM,
             );
-            SendMessageW(
-                self.hwnd,
-                EM_SETCHARFORMAT,
-                SCF_ALL,
-                &fmt as *const CharFormat as LPARAM,
-            );
+            // WM_SETTEXT (not EM_REPLACESEL): replacing the whole text through the
+            // window message is ~30x faster on large documents.
+            SendMessageW(self.hwnd, WM_SETTEXT, 0, wide.as_ptr() as LPARAM);
             SendMessageW(self.hwnd, EM_SETSEL, 0, 0);
             SendMessageW(self.hwnd, EM_EMPTYUNDOBUFFER, 0, 0);
             SendMessageW(self.hwnd, WM_SETREDRAW, 1, 0);
@@ -673,8 +674,9 @@ impl Edit {
             SendMessageW(self.hwnd, EM_HIDESELECTION, 1, 0);
             SendMessageW(self.hwnd, EM_SETSEL, 0, -1);
             let pf = ParaFormat2 {
-                dw_mask: PFM_RTLPARA,
+                dw_mask: PFM_RTLPARA | PFM_ALIGNMENT,
                 w_effects: if rtl { PFE_RTLPARA } else { 0 },
+                w_alignment: if rtl { PFA_RIGHT } else { PFA_LEFT },
                 ..Default::default()
             };
             SendMessageW(

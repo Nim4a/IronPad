@@ -1257,8 +1257,19 @@ impl eframe::App for IronPad {
         // Push pending tab text after colors/font are up to date.
         if let Some((text, rtl)) = self.pending_editor.take() {
             if let Some(edit) = self.edit.as_ref() {
-                edit.set_text(&text);
+                if rtl && !self.wrap {
+                    // Right-aligned RTL text is positioned against the wrap width, so
+                    // NoWrap would push it off-screen; Persian documents always wrap.
+                    self.wrap = true;
+                    edit.set_wrap(true);
+                    self.applied_wrap = Some(true);
+                    self.save_current_prefs();
+                }
+                // Paragraph direction is set on the empty control first: WM_SETTEXT
+                // makes the inserted paragraphs inherit it, which avoids a slow
+                // whole-document EM_SETPARAFORMAT pass (seconds on long documents).
                 edit.set_rtl_paragraph(rtl);
+                edit.set_text(&text);
                 let (cs, ce) = self.tabs[self.active].cursor;
                 edit.set_selection(cs, ce);
                 self.highlight_dirty = true;
@@ -1475,6 +1486,10 @@ impl eframe::App for IronPad {
                     if pill(ui, "RTL", rtl_now, "Toggle paragraph RTL/LTR direction") {
                         let next_rtl = !rtl_now;
                         self.tabs[self.active].rtl = next_rtl;
+                        if next_rtl && !self.wrap {
+                            self.wrap = true;
+                            self.save_current_prefs();
+                        }
                         if let Some(edit) = self.edit.as_ref() {
                             edit.set_rtl_paragraph(next_rtl);
                         }
