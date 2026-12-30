@@ -1254,7 +1254,7 @@ fn read_hex(c: &[u8], start: usize) -> (Vec<u8>, usize) {
     (raw, i)
 }
 
-fn is_rtl_char(c: char) -> bool {
+pub(crate) fn is_rtl_char(c: char) -> bool {
     let u = c as u32;
     // Arabic-Indic / Extended Arabic-Indic digits are numeric, not RTL letters
     if (0x0660..=0x0669).contains(&u) || (0x06F0..=0x06F9).contains(&u) {
@@ -1300,7 +1300,7 @@ fn rtl_orientation_score(text: &str) -> i32 {
 /// Turn a visual-order line into logical order: split it into RTL runs and
 /// non-RTL runs (latin letters, digits, spaces), reverse the run order and
 /// reverse the characters inside each RTL run.
-fn flip_visual_line(line: &str) -> String {
+pub(crate) fn flip_visual_line(line: &str) -> String {
     if !line.chars().any(is_rtl_char) {
         return line.to_string();
     }

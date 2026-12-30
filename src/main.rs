@@ -15,6 +15,7 @@
 mod doc;
 mod pdfread;
 mod pres_forms;
+mod shape;
 mod win_edit;
 
 use std::path::PathBuf;
@@ -1143,6 +1144,20 @@ fn setup_fonts(ctx: &egui::Context) {
                 .push("segoe-ui".into());
         }
     }
+    // Arabic-capable fallback: the shaped (presentation-form) Persian labels
+    // produced by `shape::label` need glyphs from U+FB50..U+FEFF.
+    if let Ok(data) = std::fs::read("C:\\Windows\\Fonts\\tahoma.ttf") {
+        fonts
+            .font_data
+            .insert("tahoma".into(), egui::FontData::from_owned(data).into());
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            fonts
+                .families
+                .entry(family)
+                .or_default()
+                .push("tahoma".into());
+        }
+    }
     if let Ok(data) = std::fs::read("C:\\Windows\\Fonts\\CascadiaMono.ttf") {
         fonts.font_data.insert(
             "cascadia-mono".into(),
@@ -1705,7 +1720,8 @@ impl eframe::App for IronPad {
             });
 
         // Tab bar
-        let labels: Vec<String> = self.tabs.iter().map(|t| t.label()).collect();
+        // egui 0.31 has no bidi: Persian file names are shaped and reordered to visual form here.
+        let labels: Vec<String> = self.tabs.iter().map(|t| shape::label(&t.label())).collect();
         let active = self.active;
         egui::TopBottomPanel::top("tabs")
             .frame(
