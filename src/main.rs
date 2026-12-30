@@ -13,6 +13,7 @@
 //! wedges the OpenGL driver on this machine.
 
 mod doc;
+mod pdfread;
 mod win_edit;
 
 use std::path::PathBuf;
@@ -483,13 +484,28 @@ impl IronPad {
                 return;
             }
         };
-        let (raw, notice): (String, Option<String>) = match doc::extract(&path, &bytes) {
-            Some(Ok(t)) => (t, None),
-            Some(Err(e)) => {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let extracted =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| doc::extract(&path, &bytes)));
+        let (raw, notice): (String, Option<String>) = match extracted {
+            Err(_) => {
+                self.set_notice("Open failed: unreadable document", true);
+                return;
+            }
+            Ok(Some(Ok(t))) => (t, None),
+            Ok(Some(Err(e))) => {
                 self.set_notice(format!("Open failed: {e}"), true);
                 return;
             }
-            None => (String::from_utf8_lossy(&bytes).into_owned(), None),
+            Ok(None) if matches!(ext.as_str(), "docx" | "epub" | "pdf") => {
+                self.set_notice("Open failed: unreadable document", true);
+                return;
+            }
+            Ok(None) => (String::from_utf8_lossy(&bytes).into_owned(), None),
         };
         {
             {

@@ -60,156 +60,7 @@ pub fn epub(bytes: &[u8]) -> Result<String, String> {
     }
 }
 
-pub fn pdf(bytes: &[u8]) -> Result<String, String> {
-    if !bytes.starts_with(b"%PDF") {
-        return Err("pdf: not a PDF file".into());
-    }
-    let mut out = String::new();
-    let mut i = 0;
-    while let Some(pos) = find(&bytes[i..], b"stream") {
-        let mut s = i + pos + 6;
-        if bytes.get(s) == Some(&b'\r') {
-            s += 1;
-        }
-        if bytes.get(s) == Some(&b'\n') {
-            s += 1;
-        }
-        let Some(end_rel) = find(&bytes[s..], b"endstream") else {
-            break;
-        };
-        let data = &bytes[s..s + end_rel];
-        i = s + end_rel + 9;
-        // Only content streams carry text operators; skip fonts/images early.
-        if !(data.windows(2).any(|w| w == b"BT")
-            && data.windows(2).any(|w| w == b"Tj" || w == b"TJ"))
-        {
-            continue;
-        }
-        let decoded = match inflate(data) {
-            Ok(d) => d,
-            Err(_) => data.to_vec(),
-        };
-        let page = pdf_content_text(&decoded);
-        if !page.trim().is_empty() {
-            if !out.is_empty() {
-                out.push_str("\n\n");
-            }
-            out.push_str(page.trim());
-        }
-    }
-    if out.is_empty() {
-        Err("pdf: no extractable text (scanned or compressed streams)".into())
-    } else {
-        Ok(out)
-    }
-}
-
-fn pdf_content_text(c: &[u8]) -> String {
-    let mut out = String::new();
-    let mut i = 0;
-    let mut hex = false;
-    while i < c.len() {
-        match c[i] {
-            b'(' => {
-                i += 1;
-                let mut depth = 1;
-                let mut raw = Vec::new();
-                while i < c.len() {
-                    match c[i] {
-                        b'\\' if i + 1 < c.len() => {
-                            let n = c[i + 1];
-                            raw.push(match n {
-                                b'n' => b'\n',
-                                b'r' => b'\r',
-                                b't' => b'\t',
-                                b'b' => 8,
-                                b'f' => 12,
-                                b'0'..=b'7' => {
-                                    let mut v = 0u32;
-                                    let mut k = 0;
-                                    while k < 3
-                                        && i + 1 + k < c.len()
-                                        && (b'0'..=b'7').contains(&c[i + 1 + k])
-                                    {
-                                        v = v * 8 + (c[i + 1 + k] - b'0') as u32;
-                                        k += 1;
-                                    }
-                                    i += k - 1;
-                                    (v & 0xff) as u8
-                                }
-                                other => other,
-                            });
-                            i += 2;
-                        }
-                        b'(' => {
-                            depth += 1;
-                            raw.push(b'(');
-                            i += 1;
-                        }
-                        b')' => {
-                            depth -= 1;
-                            i += 1;
-                            if depth == 0 {
-                                break;
-                            }
-                            raw.push(b')');
-                        }
-                        ch => {
-                            raw.push(ch);
-                            i += 1;
-                        }
-                    }
-                }
-                out.push_str(&pdf_bytes_to_string(&raw));
-            }
-            b'<' if c.get(i + 1) != Some(&b'<') => {
-                i += 1;
-                let mut nibbles = Vec::new();
-                while i < c.len() && c[i] != b'>' {
-                    if let Some(v) = (c[i] as char).to_digit(16) {
-                        nibbles.push(v as u8);
-                    }
-                    i += 1;
-                }
-                i += 1;
-                let mut raw = Vec::new();
-                for pair in nibbles.chunks(2) {
-                    if pair.len() == 2 {
-                        raw.push(pair[0] * 16 + pair[1]);
-                    }
-                }
-                hex = true;
-                out.push_str(&pdf_bytes_to_string(&raw));
-            }
-            b'T' | b't' => {
-                // Td/TD/Tm/T* move the text position; TJ/Tj are handled by the literal scan.
-                let op = c.get(i..i + 2);
-                if op == Some(b"T*") || op == Some(b"Td") || op == Some(b"TD") || op == Some(b"Tm")
-                {
-                    if !out.ends_with('\n') {
-                        out.push('\n');
-                    }
-                }
-                i += 1;
-            }
-            _ => i += 1,
-        }
-    }
-    let _ = hex;
-    out
-}
-
-fn pdf_bytes_to_string(raw: &[u8]) -> String {
-    // UTF-16BE with BOM is common in PDF text strings.
-    if raw.len() >= 2 && raw.len() % 2 == 0 && raw[0] == 0xfe && raw[1] == 0xff {
-        let units: Vec<u16> = raw[2..]
-            .chunks(2)
-            .map(|p| u16::from_be_bytes([p[0], p[1]]))
-            .collect();
-        return String::from_utf16_lossy(&units);
-    }
-    String::from_utf8_lossy(raw).into_owned()
-}
+pub use crate::pdfread::pdf;
 
 /// Strip XML/HTML tags, decode common entities, keep paragraph breaks.
 fn xml_to_text(xml: &str, docx_mode: bool) -> String {
@@ -344,11 +195,13 @@ fn zip_entries(bytes: &[u8]) -> Vec<(String, usize, usize, u16)> {
         let csize = u32le(bytes, i + 18) as usize;
         let nlen = u16le(bytes, i + 26) as usize;
         let elen = u16le(bytes, i + 28) as usize;
-        let name = String::from_utf8_lossy(&bytes[i + 30..i + 30 + nlen]).into_owned();
-        let data = i + 30 + nlen + elen;
-        if csize == 0xffffffff || data + csize > bytes.len() {
+        let name_end = i + 30 + nlen;
+        let data = name_end + elen;
+        if name_end > bytes.len() || csize == 0xffffffff || csize > bytes.len().saturating_sub(data)
+        {
             break;
         }
+        let name = String::from_utf8_lossy(&bytes[i + 30..name_end]).into_owned();
         out.push((name, data, csize, method));
         i = data + csize;
     }
@@ -393,7 +246,7 @@ impl<'a> Bits<'a> {
     }
 }
 
-fn inflate(data: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn inflate(data: &[u8]) -> Result<Vec<u8>, String> {
     let mut b = Bits {
         d: data,
         pos: 0,
@@ -408,8 +261,14 @@ fn inflate(data: &[u8]) -> Result<Vec<u8>, String> {
             0 => {
                 b.bit = 0;
                 b.n = 0;
+                if b.pos + 4 > data.len() {
+                    return Err("deflate: eof in stored header".into());
+                }
                 let len = u16le(data, b.pos) as usize;
                 b.pos += 4;
+                if b.pos + len > data.len() {
+                    return Err("deflate: stored block overruns input".into());
+                }
                 out.extend_from_slice(&data[b.pos..b.pos + len]);
                 b.pos += len;
             }
@@ -593,6 +452,39 @@ mod tests {
         let sample = b"%PDF-1.4\n1 0 obj\n<< /Length 60 >>\nstream\nBT /F1 12 Tf 72 720 Td (Hello) Tj 0 -14 Td <FEFF0633064406270645> Tj ET\nendstream\nendobj\n";
         let t = pdf(sample).unwrap();
         assert!(t.contains("Hello"), "{t}");
+        assert!(t.contains("سلام"), "{t}");
+    }
+
+    #[test]
+    fn inflate_rejects_truncated_stored_block_instead_of_panicking() {
+        // 0x01 = final stored block, LEN=1000 but only 2 bytes follow
+        let bad = [0x01u8, 0xE8, 0x03, 0xFC, 0x03, 0x00, 0x00];
+        assert!(inflate(&bad).is_err());
+    }
+
+    #[test]
+    fn zip_entries_ignores_truncated_archive() {
+        let bad = b"PK\x03\x04\x14\x00\x00\x00\x08\x00\x00\x00\x00\x00\x10\x00\x00\x00\x40\x00\x00\x00\x04\x00\x00\x00a.tx";
+        let _ = docx(bad);
+        let _ = epub(bad);
+    }
+
+    #[test]
+    fn pdf_cid_font_uses_tounicode_cmap() {
+        // Type0 font with Identity-H encoding mapped by a ToUnicode CMap.
+        let sample = concat!(
+            "%PDF-1.4\n",
+            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+            "2 0 obj\n<< /Type /Pages /Kids [ 3 0 R ] /Count 1 >>\nendobj\n",
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 6 0 R >>\nendobj\n",
+            "4 0 obj\n<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /ToUnicode 5 0 R >>\nendobj\n",
+            "5 0 obj\n<< /Length 96 >>\nstream\n",
+            "/CIDInit beginbfchar <0003> <0633> <0004> <0644> <0005> <0627> <0006> <0645> endbfchar endcmap\n",
+            "endstream\nendobj\n",
+            "6 0 obj\n<< /Length 30 >>\nstream\nBT /F1 12 Tf [<0003><0004><0005><0006>] TJ ET\nendstream\nendobj\n",
+            "trailer\n<< /Root 1 0 R >>\n%%EOF\n",
+        );
+        let t = pdf(sample.as_bytes()).unwrap();
         assert!(t.contains("سلام"), "{t}");
     }
 }

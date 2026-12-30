@@ -14,8 +14,8 @@ android {
         applicationId = "com.nim4a.ironpad"
         minSdk = 24
         targetSdk = 34
-        versionCode = 29
-        versionName = "0.6.0"
+        versionCode = 30
+        versionName = "0.6.1"
     }
 
     signingConfigs {
