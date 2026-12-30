@@ -417,26 +417,51 @@ internal object PdfReader {
         return out
     }
 
-    private fun pageText(content: ByteArray, fonts: Map<String, Font>): String {
+    class Block(var x: Float, var y: Float) {
+        val text = StringBuilder()
+    }
+
+    private fun pageText(content: ByteArray, fonts: Map<String, Font>): String =
+        pageCollect(content, fonts).first
+
+    // Stream-order text plus every positioned BT...ET block (Tm/Td/T* give x/y),
+    // mirroring pdf_page_text_collect in src/pdfread.rs.
+    private fun pageCollect(content: ByteArray, fonts: Map<String, Font>): Pair<String, ArrayList<Block>> {
         val out = StringBuilder()
+        val blocks = ArrayList<Block>()
+        var block: Block? = null
         var cur: String? = null
         var lastName: String? = null
         val buf = ByteArrayOutputStream()
         var lastMove = false
-        var i = 0
-        val n = content.size
+        var curX = 0f
+        var curY = 0f
+        var leading = 0f
+        val nums = ArrayList<Float>()
+        fun place() {
+            val b = block ?: return
+            if (b.text.isEmpty()) { b.x = curX; b.y = curY }
+        }
+        fun addNum(v: Float) {
+            nums.add(v)
+            if (nums.size > 8) nums.removeAt(0)
+        }
         fun flush() {
             if (buf.size() == 0) return
             if (lastMove && out.isNotEmpty() && out.last() != '\n') out.append('\n')
             val f = cur?.let { fonts[it] }
             val bytes = buf.toByteArray()
-            if (f != null) out.append(f.decode(bytes))
+            val decoded = if (f != null) f.decode(bytes)
             else if (bytes.size >= 2 && bytes.size % 2 == 0 && bytes[0].toInt() == 0xFE && bytes[1].toInt() == 0xFF)
-                out.append(String(bytes, 2, bytes.size - 2, StandardCharsets.UTF_16BE))
-            else out.append(String(bytes, StandardCharsets.UTF_8))
+                String(bytes, 2, bytes.size - 2, StandardCharsets.UTF_16BE)
+            else String(bytes, StandardCharsets.UTF_8)
+            out.append(decoded)
+            block?.text?.append(decoded)
             buf.reset()
             lastMove = false
         }
+        var i = 0
+        val n = content.size
         while (i < n) {
             val c = content[i].toInt().toChar()
             when (c) {
@@ -456,11 +481,46 @@ internal object PdfReader {
                     lastName = String(content, s, e - s, StandardCharsets.ISO_8859_1)
                     i = e
                 }
+                in '0'..'9', '-', '.' -> {
+                    val s = i
+                    var e = i + 1
+                    while (e < n) {
+                        val d = content[e].toInt().toChar()
+                        if (d.isDigit() || d == '.' || d == '-' || d == '+') e++ else break
+                    }
+                    String(content, s, e - s, StandardCharsets.ISO_8859_1).toFloatOrNull()?.let { addNum(it) }
+                    i = e
+                }
+                'B' -> {
+                    if (i + 1 < n && content[i + 1] == 'T'.code.toByte()) { block = Block(curX, curY); i += 2 } else i++
+                }
+                'E' -> {
+                    if (i + 1 < n && content[i + 1] == 'T'.code.toByte()) {
+                        block?.let { if (it.text.isNotBlank()) blocks.add(it) }
+                        block = null
+                        i += 2
+                    } else i++
+                }
                 'T' -> {
                     val op = if (i + 1 < n) String(content, i, 2, StandardCharsets.ISO_8859_1) else ""
                     when (op) {
                         "Tf" -> { lastName?.let { cur = it }; i += 2 }
-                        "Tm", "Td", "TD", "T*" -> { lastMove = true; i += 2 }
+                        "Tm" -> {
+                            if (nums.size >= 2) { curX = nums[nums.size - 2]; curY = nums[nums.size - 1] }
+                            place(); lastMove = true; i += 2
+                        }
+                        "Td", "TD" -> {
+                            if (nums.size >= 2) {
+                                curX += nums[nums.size - 2]
+                                curY += nums[nums.size - 1]
+                                if (op == "TD") leading = -nums[nums.size - 1]
+                            }
+                            place(); lastMove = true; i += 2
+                        }
+                        "T*" -> {
+                            curY -= if (leading != 0f) leading else 12f
+                            place(); lastMove = true; i += 2
+                        }
                         "TJ", "Tj" -> { flush(); i += 2 }
                         else -> i++
                     }
@@ -469,7 +529,59 @@ internal object PdfReader {
             }
         }
         flush()
-        return out.toString()
+        block?.let { if (it.text.isNotBlank()) blocks.add(it) }
+        return Pair(out.toString(), blocks)
+    }
+
+    // Rebuild a page from positioned blocks: top-to-bottom lines, right-to-left
+    // runs inside each line (mirrors assemble_blocks in src/pdfread.rs).
+    private fun assembleBlocks(blocks: List<Block>, flip: Boolean): String {
+        if (blocks.isEmpty()) return ""
+        val order = blocks.indices.sortedByDescending { blocks[it].y }
+        val lines = ArrayList<ArrayList<Int>>()
+        var lineY = Float.NaN
+        for (idx in order) {
+            val y = blocks[idx].y
+            if (lines.isEmpty() || kotlin.math.abs(lineY - y) > 5.0f) {
+                lines.add(arrayListOf(idx))
+                lineY = y
+            } else {
+                lines[lines.size - 1].add(idx)
+            }
+        }
+        val page = StringBuilder()
+        for (line in lines) {
+            val ids = line.filter { blocks[it].x >= -50f && blocks[it].x <= 3000f }.toMutableList()
+            if (flip) ids.sortByDescending { blocks[it].x } else ids.sortBy { blocks[it].x }
+            val steps = ArrayList<Float>()
+            for (k in 0 until ids.size - 1) {
+                val d = kotlin.math.abs(blocks[ids[k]].x - blocks[ids[k + 1]].x)
+                if (d > 0f && d < 200f) steps.add(d)
+            }
+            steps.sort()
+            val typical = if (steps.isEmpty()) 0f else steps[steps.size / 2]
+            val text = StringBuilder()
+            var prevX: Float? = null
+            for (id in ids) {
+                val b = blocks[id]
+                val raw = b.text.toString()
+                if (raw.isBlank()) continue
+                if (flip) {
+                    val px = prevX
+                    if (px != null) {
+                        val gap = kotlin.math.abs(px - b.x)
+                        if (typical > 0.5f && gap > typical * 1.95f && (text.isEmpty() || text.last() != ' ')) text.append(' ')
+                    }
+                    prevX = b.x
+                }
+                text.append((if (flip) flipLine(raw) else raw).trim())
+            }
+            if (text.isNotBlank()) {
+                if (page.isNotEmpty()) page.append('\n')
+                page.append(text.trim())
+            }
+        }
+        return page.toString()
     }
 
     private fun readLiteral(c: ByteArray, start: Int): Pair<ByteArray, Int> {
@@ -554,6 +666,7 @@ internal object PdfReader {
             return fixRtl(out.toString())
         }
         val out = StringBuilder()
+        val pagesBlocks = ArrayList<ArrayList<Block>>()
         for (pn in pages) {
             val page = objs[pn] ?: continue
             var resObj: Obj? = page.refTo("Resources")?.let { objs[it] }
@@ -578,23 +691,39 @@ internal object PdfReader {
                 for (mt in Regex("(\\d+)\\s+\\d+\\s+R").findAll(s)) mt.groupValues[1].toIntOrNull()?.let { contents.add(it) }
             }
             val pageOut = StringBuilder()
+            val pageBlocks = ArrayList<Block>()
             for (cn in contents) {
                 val co = objs[cn] ?: continue
                 val data = co.stream ?: continue
                 val dec = try { decodeStream(co, data) } catch (_: Exception) { data }
-                val t = pageText(dec, fonts).trim()
+                val (t0, blocks) = pageCollect(dec, fonts)
+                pageBlocks.addAll(blocks)
+                val t = t0.trim()
                 if (t.isNotEmpty()) {
                     if (pageOut.isNotEmpty() && pageOut.last() != '\n') pageOut.append('\n')
                     pageOut.append(t)
                 }
             }
+            pagesBlocks.add(pageBlocks)
             if (pageOut.isNotBlank()) {
                 if (out.isNotEmpty()) out.append("\n\n")
                 out.append(pageOut.toString().trim())
             }
         }
         if (out.isBlank()) throw IllegalArgumentException("pdf: no extractable text (scanned or image-only)")
-        return fixRtl(out.toString())
+        val normalized = normalizeArabic(out.toString())
+        if (rtlScore(normalized) >= -10) return normalized
+        // Visual-order RTL document: rebuild every page from positioned blocks.
+        val rebuilt = StringBuilder()
+        for (blocks in pagesBlocks) {
+            val t = assembleBlocks(blocks, true).trim()
+            if (t.isNotEmpty()) {
+                if (rebuilt.isNotEmpty()) rebuilt.append("\n\n")
+                rebuilt.append(t)
+            }
+        }
+        if (rebuilt.isBlank()) return normalizeArabic(out.toString().split("\n").joinToString("\n") { flipLine(it) })
+        return normalizeArabic(rebuilt.toString())
     }
 
     private fun normalizeArabic(s: String): String =
