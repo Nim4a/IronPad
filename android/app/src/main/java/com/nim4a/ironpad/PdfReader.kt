@@ -397,8 +397,10 @@ internal object PdfReader {
             val r = parseRef(fv) ?: return out
             objs[r]?.dict ?: return out
         }
-        for ((name, val) in entries) {
-            val fref = parseRef(val) ?: continue
+        for (entry in entries) {
+            val name = entry.first
+            val val_ = entry.second
+            val fref = parseRef(val_) ?: continue
             val fo = objs[fref] ?: continue
             val isCid = fo.name("Subtype") == "Type0"
             var cmap: Map<Int, String> = emptyMap()
