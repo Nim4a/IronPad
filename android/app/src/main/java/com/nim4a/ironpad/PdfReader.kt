@@ -379,7 +379,7 @@ internal object PdfReader {
                 val lo = mt.groupValues[1].toIntOrNull(16) ?: continue
                 val hi = mt.groupValues[2].toIntOrNull(16) ?: continue
                 val base = mt.groupValues[3].toIntOrNull(16) ?: continue
-                if (hi >= lo && hi - lo < 65536) for (k in lo..hi) m.putIfAbsent(k, (base + (k - lo)).toChar().toString())
+                if (hi >= lo && hi - lo < 65536) { for (k in lo..hi) m.putIfAbsent(k, (base + (k - lo)).toChar().toString()) }
             }
             rest = rest.substring(p + 12)
             val q = rest.indexOf("endbfrange")
@@ -538,7 +538,7 @@ internal object PdfReader {
         val pages = ArrayList<Int>()
         val cat = objs.values.firstOrNull { it.isType("Catalog") }
         cat?.refTo("Pages")?.let { collectPages(objs, it, pages, 0) }
-        if (pages.isEmpty()) for ((n, o) in objs) if (o.isType("Page")) pages.add(n)
+        if (pages.isEmpty()) { for ((n, o) in objs) if (o.isType("Page")) pages.add(n) }
         if (pages.isEmpty()) {
             val out = StringBuilder()
             for (o in objs.values) {
