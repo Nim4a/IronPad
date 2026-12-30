@@ -23,8 +23,15 @@ jobs:
       - name: Install SDK components
         run: |
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-34" "build-tools;34.0.0" || true
+      - name: Restore release keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/ironpad-release.p12"
       - name: Build APK
         working-directory: android
+        env:
+          IRONPAD_KEYSTORE: ${{ runner.temp }}/ironpad-release.p12
+          IRONPAD_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: gradle assembleRelease --no-daemon
       - name: Upload APK
         uses: actions/upload-artifact@v4
@@ -34,6 +41,6 @@ jobs:
       - name: Publish to release
         if: startsWith(github.ref, 'refs/tags/')
         run: |
-          gh release upload ${{ github.ref_name }} android/app/build/outputs/apk/release/*.apk --clobber || true
+          gh release upload ${{ github.ref_name }} android/app/build/outputs/apk/release/*.apk --clobber
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

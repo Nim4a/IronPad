@@ -3,6 +3,9 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val ksPath = System.getenv("IRONPAD_KEYSTORE")
+val ksPass = System.getenv("IRONPAD_KEYSTORE_PASSWORD")
+
 android {
     namespace = "com.nim4a.ironpad"
     compileSdk = 34
@@ -15,8 +18,21 @@ android {
         versionName = "0.6.0"
     }
 
+    signingConfigs {
+        create("release") {
+            if (ksPath != null && ksPass != null) {
+                storeFile = file(ksPath)
+                storePassword = ksPass
+                keyAlias = "ironpad"
+                keyPassword = ksPass
+                storeType = "pkcs12"
+            }
+        }
+    }
+
     buildTypes {
         release {
+            if (ksPath != null && ksPass != null) signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
