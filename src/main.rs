@@ -316,29 +316,115 @@ enum FontFamilyPref {
     CascadiaMono,
     Consolas,
     SegoeUi,
+    Tahoma,
+    Calibri,
+    Times,
 }
 
 impl FontFamilyPref {
+    const ALL: [FontFamilyPref; 6] = [
+        FontFamilyPref::CascadiaMono,
+        FontFamilyPref::Consolas,
+        FontFamilyPref::SegoeUi,
+        FontFamilyPref::Tahoma,
+        FontFamilyPref::Calibri,
+        FontFamilyPref::Times,
+    ];
     fn face(self) -> &'static str {
         match self {
             FontFamilyPref::CascadiaMono => "Cascadia Mono",
             FontFamilyPref::Consolas => "Consolas",
             FontFamilyPref::SegoeUi => "Segoe UI",
+            FontFamilyPref::Tahoma => "Tahoma",
+            FontFamilyPref::Calibri => "Calibri",
+            FontFamilyPref::Times => "Times New Roman",
         }
     }
-    fn next(self) -> Self {
+    fn label(self) -> &'static str {
         match self {
-            FontFamilyPref::CascadiaMono => FontFamilyPref::Consolas,
-            FontFamilyPref::Consolas => FontFamilyPref::SegoeUi,
-            FontFamilyPref::SegoeUi => FontFamilyPref::CascadiaMono,
-        }
-    }
-    fn short_label(self) -> &'static str {
-        match self {
-            FontFamilyPref::CascadiaMono => "Cascadia",
+            FontFamilyPref::CascadiaMono => "Cascadia Mono",
             FontFamilyPref::Consolas => "Consolas",
             FontFamilyPref::SegoeUi => "Segoe UI",
+            FontFamilyPref::Tahoma => "Tahoma",
+            FontFamilyPref::Calibri => "Calibri",
+            FontFamilyPref::Times => "Times New Roman",
         }
+    }
+    fn from_face(s: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|f| f.face().eq_ignore_ascii_case(s))
+            .unwrap_or(FontFamilyPref::CascadiaMono)
+    }
+}
+
+/// User-chosen text colour; `None` means "use the theme's default ink".
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TextInk {
+    Default,
+    White,
+    Black,
+    Amber,
+    Green,
+    Sky,
+    Rose,
+    Violet,
+    Sepia,
+}
+
+impl TextInk {
+    const ALL: [TextInk; 9] = [
+        TextInk::Default,
+        TextInk::White,
+        TextInk::Black,
+        TextInk::Amber,
+        TextInk::Green,
+        TextInk::Sky,
+        TextInk::Rose,
+        TextInk::Violet,
+        TextInk::Sepia,
+    ];
+    fn label(self) -> &'static str {
+        match self {
+            TextInk::Default => "Default",
+            TextInk::White => "White",
+            TextInk::Black => "Black",
+            TextInk::Amber => "Amber",
+            TextInk::Green => "Green",
+            TextInk::Sky => "Sky",
+            TextInk::Rose => "Rose",
+            TextInk::Violet => "Violet",
+            TextInk::Sepia => "Sepia",
+        }
+    }
+    /// COLORREF (0x00BBGGRR)
+    fn colorref(self) -> Option<u32> {
+        match self {
+            TextInk::Default => None,
+            TextInk::White => Some(0x00F5_F5F5),
+            TextInk::Black => Some(0x0012_1212),
+            TextInk::Amber => Some(0x0026_B8F2),
+            TextInk::Green => Some(0x0076_DB4A),
+            TextInk::Sky => Some(0x00F0_B45A),
+            TextInk::Rose => Some(0x0080_7CE8),
+            TextInk::Violet => Some(0x00D0_7AB8),
+            TextInk::Sepia => Some(0x001E_2E3D),
+        }
+    }
+    fn egui_color(self) -> Option<egui::Color32> {
+        self.colorref().map(|c| {
+            egui::Color32::from_rgb(
+                (c & 0xFF) as u8,
+                ((c >> 8) & 0xFF) as u8,
+                ((c >> 16) & 0xFF) as u8,
+            )
+        })
+    }
+    fn from_name(s: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|i| i.label().eq_ignore_ascii_case(s.trim()))
+            .unwrap_or(TextInk::Default)
     }
 }
 
@@ -378,6 +464,13 @@ struct IronPad {
     font_pt: i32,
     font_family: FontFamilyPref,
     applied_font: Option<(FontFamilyPref, i32)>,
+    ink: TextInk,
+    applied_ink: Option<TextInk>,
+    aa_open: bool,
+    aa_anchor: egui::Pos2,
+    auto_scale: bool,
+    scale_base_w: f32,
+    scale_applied_pt: i32,
     need_editor_focus: bool,
 }
 
@@ -390,7 +483,7 @@ impl IronPad {
             let ts = ThemeSet::load_defaults();
             let _ = tx.send((ps, ts));
         });
-        let (theme, wrap, font_pt, font_family) = load_prefs();
+        let (theme, wrap, font_pt, font_family, ink, auto_scale) = load_prefs();
         theme.apply_egui_visuals(&cc.egui_ctx);
         Self {
             tabs: Vec::new(),
@@ -422,6 +515,13 @@ impl IronPad {
             font_pt,
             font_family,
             applied_font: None,
+            ink,
+            applied_ink: None,
+            aa_open: false,
+            aa_anchor: egui::Pos2::ZERO,
+            auto_scale,
+            scale_base_w: 1020.0,
+            scale_applied_pt: font_pt,
             need_editor_focus: true,
         }
     }
@@ -436,7 +536,28 @@ impl IronPad {
     }
 
     fn save_current_prefs(&self) {
-        save_prefs(self.theme, self.wrap, self.font_pt, self.font_family);
+        save_prefs(
+            self.theme,
+            self.wrap,
+            self.font_pt,
+            self.font_family,
+            self.ink,
+            self.auto_scale,
+        );
+    }
+
+    /// Font size actually applied to the native editor: the user's size, or
+    /// a width-proportional size when Auto-scale is on.
+    fn effective_pt(&self, window_w: f32) -> i32 {
+        if !self.auto_scale || window_w <= 0.0 {
+            return self.font_pt;
+        }
+        let factor = (window_w / self.scale_base_w).clamp(0.65, 2.6);
+        ((self.font_pt as f32 * factor).round() as i32).clamp(8, 96)
+    }
+
+    fn editor_fg(&self) -> Option<u32> {
+        self.ink.colorref()
     }
 
     /// Put text into the native editor (next frame, once it exists).
@@ -778,9 +899,10 @@ impl IronPad {
     }
 
     fn zoom_by(&mut self, delta: i32) {
-        let next = (self.font_pt + delta).clamp(8, 40);
+        let next = (self.font_pt + delta).clamp(8, 72);
         if next != self.font_pt {
             self.font_pt = next;
+            self.auto_scale = false;
             self.save_current_prefs();
         }
     }
@@ -798,7 +920,8 @@ impl IronPad {
             Some(s) => s,
             None => return false,
         };
-        let (_, default_fg, _, _) = self.theme.win32_colors();
+        let (_, theme_fg, _, _) = self.theme.win32_colors();
+        let default_fg = self.editor_fg().unwrap_or(theme_fg);
         let syntax: &SyntaxReference = match self.tab().path.as_deref() {
             Some(p) => ps
                 .find_syntax_by_extension(p.extension().and_then(|e| e.to_str()).unwrap_or(""))
@@ -1077,11 +1200,30 @@ impl eframe::App for IronPad {
         }
         let parent = self.parent_hwnd.unwrap_or(std::ptr::null_mut());
 
+        let window_w = ctx.screen_rect().width();
+        if std::env::var("IRONPAD_DEBUG").is_ok() {
+            eprintln!(
+                "DBG screen_rect={:?} auto={} font_pt={} eff={}",
+                ctx.screen_rect(),
+                self.auto_scale,
+                self.font_pt,
+                self.effective_pt(window_w)
+            );
+        }
+        if self.auto_scale {
+            let eff = self.effective_pt(window_w);
+            if eff != self.scale_applied_pt {
+                self.scale_applied_pt = eff;
+            }
+        }
+        let eff_pt = self.effective_pt(window_w);
+
         if self.edit.is_none() && !parent.is_null() {
             let (bg, fg, _, _) = self.theme.win32_colors();
-            if let Some(edit) = Edit::new(parent, self.font_family.face(), self.font_pt, bg, fg) {
+            let fg = self.editor_fg().unwrap_or(fg);
+            if let Some(edit) = Edit::new(parent, self.font_family.face(), eff_pt, bg, fg) {
                 self.edit = Some(edit);
-                self.applied_font = Some((self.font_family, self.font_pt));
+                self.applied_font = Some((self.font_family, eff_pt));
             }
         }
 
@@ -1092,19 +1234,21 @@ impl eframe::App for IronPad {
 
         // Sync editor colors / wrap / font when prefs change.
         if let Some(edit) = self.edit.as_ref() {
-            if self.applied_editor_theme != Some(self.theme) {
+            if self.applied_editor_theme != Some(self.theme) || self.applied_ink != Some(self.ink) {
                 let (bg, fg, cap_bg, cap_fg) = self.theme.win32_colors();
+                let fg = self.editor_fg().unwrap_or(fg);
                 edit.set_colors(bg, fg, self.theme.is_dark(), cap_bg, cap_fg);
                 self.applied_editor_theme = Some(self.theme);
+                self.applied_ink = Some(self.ink);
                 self.highlight_dirty = true;
             }
             if self.applied_wrap != Some(self.wrap) {
                 edit.set_wrap(self.wrap);
                 self.applied_wrap = Some(self.wrap);
             }
-            if self.applied_font != Some((self.font_family, self.font_pt)) {
-                edit.set_font(self.font_family.face(), self.font_pt);
-                self.applied_font = Some((self.font_family, self.font_pt));
+            if self.applied_font != Some((self.font_family, eff_pt)) {
+                edit.set_font(self.font_family.face(), eff_pt);
+                self.applied_font = Some((self.font_family, eff_pt));
                 self.highlight_dirty = true;
             }
         }
@@ -1231,7 +1375,7 @@ impl eframe::App for IronPad {
         let accent = theme.accent();
         let accent_fg = theme.accent_fg();
 
-        // Top toolbar
+        // Top toolbar: [New Open Save SaveAs] | [Find Line PDF] | [Theme] | [Wrap RTL] | [Aa] ......... [Quit]
         egui::TopBottomPanel::top("toolbar")
             .frame(
                 egui::Frame::new()
@@ -1242,6 +1386,19 @@ impl eframe::App for IronPad {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 5.0;
+                    ui.spacing_mut().button_padding = egui::vec2(8.0, 4.0);
+                    let pill = |ui: &mut egui::Ui, label: &str, on: bool, tip: &str| -> bool {
+                        let b = if on {
+                            egui::Button::new(egui::RichText::new(label).color(accent_fg).strong())
+                                .fill(accent)
+                        } else {
+                            egui::Button::new(egui::RichText::new(label).color(text_primary))
+                                .fill(theme.surface_bg())
+                        };
+                        ui.add(b).on_hover_text(tip).clicked()
+                    };
+
+                    // --- File ---
                     if ui.button("New").on_hover_text("Ctrl+N").clicked() {
                         tab_action = Some(TabAction::New);
                     }
@@ -1255,14 +1412,9 @@ impl eframe::App for IronPad {
                         self.save_tab(self.active, true);
                     }
                     ui.separator();
-                    let find_btn = if self.find_show {
-                        egui::Button::new(egui::RichText::new("Find").color(accent_fg).strong())
-                            .fill(accent)
-                    } else {
-                        egui::Button::new(egui::RichText::new("Find").color(text_primary))
-                            .fill(theme.surface_bg())
-                    };
-                    if ui.add(find_btn).on_hover_text("Ctrl+F").clicked() {
+
+                    // --- Find / Go to line / PDF ---
+                    if pill(ui, "Find", self.find_show, "Find (Ctrl+F)") {
                         if self.find_show {
                             self.find_show = false;
                             self.need_editor_focus = true;
@@ -1270,18 +1422,7 @@ impl eframe::App for IronPad {
                             self.open_find();
                         }
                     }
-                    let goto_btn = if self.goto_show {
-                        egui::Button::new(egui::RichText::new("Line").color(accent_fg).strong())
-                            .fill(accent)
-                    } else {
-                        egui::Button::new(egui::RichText::new("Line").color(text_primary))
-                            .fill(theme.surface_bg())
-                    };
-                    if ui
-                        .add(goto_btn)
-                        .on_hover_text("Go to line (Ctrl+G)")
-                        .clicked()
-                    {
+                    if pill(ui, "Line", self.goto_show, "Go to line (Ctrl+G)") {
                         self.goto_show = !self.goto_show;
                         if self.goto_show {
                             self.goto_focus_req = true;
@@ -1297,9 +1438,11 @@ impl eframe::App for IronPad {
                         self.export_pdf();
                     }
                     ui.separator();
+
+                    // --- Theme (segmented) ---
                     for t in [Theme::Dark, Theme::Light, Theme::Sepia] {
-                        let active = self.theme == t;
-                        let btn = if active {
+                        let on = self.theme == t;
+                        let b = if on {
                             egui::Button::new(
                                 egui::RichText::new(t.name()).color(accent_fg).strong(),
                             )
@@ -1308,69 +1451,237 @@ impl eframe::App for IronPad {
                             egui::Button::new(egui::RichText::new(t.name()).color(text_primary))
                                 .fill(theme.surface_bg())
                         };
-                        if ui.add(btn).clicked() && self.theme != t {
+                        if ui
+                            .add(b)
+                            .on_hover_text(format!("{} theme", t.name()))
+                            .clicked()
+                            && !on
+                        {
                             self.theme = t;
                             self.save_current_prefs();
                             self.need_editor_focus = true;
                         }
                     }
                     ui.separator();
-                    let wrap_btn = if self.wrap {
-                        egui::Button::new(egui::RichText::new("Wrap").color(accent_fg).strong())
-                            .fill(accent)
-                    } else {
-                        egui::Button::new(egui::RichText::new("Wrap").color(text_primary))
-                            .fill(theme.surface_bg())
-                    };
-                    if ui.add(wrap_btn).on_hover_text("Toggle word wrap").clicked() {
+
+                    // --- Writing direction / wrap ---
+                    if pill(ui, "Wrap", self.wrap, "Toggle word wrap") {
                         self.wrap = !self.wrap;
                         self.save_current_prefs();
                         self.need_editor_focus = true;
                     }
                     let rtl_now = self.tabs[self.active].rtl;
-                    let rtl_btn = if rtl_now {
-                        egui::Button::new(egui::RichText::new("RTL").color(accent_fg).strong())
-                            .fill(accent)
-                    } else {
-                        egui::Button::new(egui::RichText::new("RTL").color(text_primary))
-                            .fill(theme.surface_bg())
-                    };
-                    if ui
-                        .add(rtl_btn)
-                        .on_hover_text("Toggle paragraph RTL/LTR direction")
-                        .clicked()
-                    {
-                        let next_rtl = !self.tabs[self.active].rtl;
+                    if pill(ui, "RTL", rtl_now, "Toggle paragraph RTL/LTR direction") {
+                        let next_rtl = !rtl_now;
                         self.tabs[self.active].rtl = next_rtl;
                         if let Some(edit) = self.edit.as_ref() {
                             edit.set_rtl_paragraph(next_rtl);
                         }
                         self.need_editor_focus = true;
                     }
-                    if ui
-                        .button(self.font_family.short_label())
-                        .on_hover_text("Switch editor font (Cascadia Mono / Consolas / Segoe UI)")
-                        .clicked()
-                    {
-                        self.font_family = self.font_family.next();
-                        self.save_current_prefs();
-                        self.need_editor_focus = true;
+                    ui.separator();
+
+                    // --- Single "Aa" dropdown: font, size, colour, auto-scale ---
+                    let eff_pt = self.effective_pt(ctx.screen_rect().width());
+                    let aa_label = format!("Aa  {} · {}pt", self.font_family.label(), eff_pt);
+                    let aa = egui::RichText::new(aa_label)
+                        .color(if self.aa_open {
+                            accent_fg
+                        } else {
+                            text_primary
+                        })
+                        .strong();
+                    let aa_btn = egui::Button::new(aa).fill(if self.aa_open {
+                        accent
+                    } else {
+                        theme.surface_bg()
+                    });
+                    let btn_resp = ui.add(aa_btn).on_hover_text("Font, size and text colour");
+                    if btn_resp.clicked() {
+                        self.aa_open = !self.aa_open;
+                        self.aa_anchor = btn_resp.rect.left_bottom() + egui::vec2(0.0, 4.0);
                     }
-                    if ui.button("A-").on_hover_text("Ctrl+-").clicked() {
-                        self.zoom_by(-1);
-                        self.need_editor_focus = true;
+                    if self.aa_open {
+                        let area = egui::Area::new(egui::Id::new("aa_menu"))
+                            .order(egui::Order::Foreground)
+                            .fixed_pos(self.aa_anchor)
+                            .constrain_to(ctx.screen_rect())
+                            .show(ctx, |ui| {
+                                egui::Frame::popup(ui.style())
+                                    .inner_margin(egui::Margin::same(10))
+                                    .show(ui, |ui| {
+                                        ui.set_min_width(264.0);
+                                        ui.set_max_width(264.0);
+                                        ui.spacing_mut().item_spacing.y = 6.0;
+
+                                        ui.label(
+                                            egui::RichText::new("FONT")
+                                                .color(text_muted)
+                                                .size(10.0)
+                                                .strong(),
+                                        );
+                                        for f in FontFamilyPref::ALL {
+                                            let on = self.font_family == f;
+                                            let b = if on {
+                                                egui::Button::new(
+                                                    egui::RichText::new(format!(
+                                                        "✓  {}",
+                                                        f.label()
+                                                    ))
+                                                    .color(accent_fg)
+                                                    .strong(),
+                                                )
+                                                .fill(accent)
+                                            } else {
+                                                egui::Button::new(
+                                                    egui::RichText::new(format!(
+                                                        "    {}",
+                                                        f.label()
+                                                    ))
+                                                    .color(text_primary),
+                                                )
+                                                .fill(theme.surface_bg())
+                                            };
+                                            if ui.add_sized([264.0, 24.0], b).clicked() && !on {
+                                                self.font_family = f;
+                                                self.save_current_prefs();
+                                                self.need_editor_focus = true;
+                                            }
+                                        }
+
+                                        ui.separator();
+                                        ui.label(
+                                            egui::RichText::new("SIZE")
+                                                .color(text_muted)
+                                                .size(10.0)
+                                                .strong(),
+                                        );
+                                        ui.horizontal(|ui| {
+                                            if ui.button("A-").on_hover_text("Ctrl+-").clicked() {
+                                                self.zoom_by(-1);
+                                                self.need_editor_focus = true;
+                                            }
+                                            ui.label(
+                                                egui::RichText::new(format!("{}pt", eff_pt))
+                                                    .color(text_primary)
+                                                    .strong(),
+                                            );
+                                            if ui.button("A+").on_hover_text("Ctrl++").clicked() {
+                                                self.zoom_by(1);
+                                                self.need_editor_focus = true;
+                                            }
+                                            if ui
+                                                .button("Reset")
+                                                .on_hover_text("Default size (Ctrl+0)")
+                                                .clicked()
+                                            {
+                                                self.font_pt = DEFAULT_FONT_PT;
+                                                self.scale_applied_pt = self.font_pt;
+                                                self.save_current_prefs();
+                                                self.need_editor_focus = true;
+                                            }
+                                        });
+                                        let mut auto = self.auto_scale;
+                                        if ui
+                                            .checkbox(&mut auto, "Scale with window")
+                                            .on_hover_text(
+                                                "Font grows and shrinks with the window width",
+                                            )
+                                            .changed()
+                                        {
+                                            self.auto_scale = auto;
+                                            self.save_current_prefs();
+                                            self.need_editor_focus = true;
+                                        }
+
+                                        ui.separator();
+                                        ui.label(
+                                            egui::RichText::new("TEXT COLOR")
+                                                .color(text_muted)
+                                                .size(10.0)
+                                                .strong(),
+                                        );
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
+                                            for ink in TextInk::ALL {
+                                                let on = self.ink == ink;
+                                                match ink.egui_color() {
+                                                    Some(c) => {
+                                                        let (rect, resp) = ui.allocate_exact_size(
+                                                            egui::vec2(20.0, 20.0),
+                                                            egui::Sense::click(),
+                                                        );
+                                                        ui.painter().circle_filled(
+                                                            rect.center(),
+                                                            9.0,
+                                                            c,
+                                                        );
+                                                        if on {
+                                                            ui.painter().circle_stroke(
+                                                                rect.center(),
+                                                                10.0,
+                                                                egui::Stroke::new(2.0_f32, accent),
+                                                            );
+                                                        } else if resp.hovered() {
+                                                            ui.painter().circle_stroke(
+                                                                rect.center(),
+                                                                10.0,
+                                                                egui::Stroke::new(1.0_f32, border),
+                                                            );
+                                                        }
+                                                        if resp.on_hover_text(ink.label()).clicked()
+                                                            && !on
+                                                        {
+                                                            self.ink = ink;
+                                                            self.save_current_prefs();
+                                                            self.need_editor_focus = true;
+                                                        }
+                                                    }
+                                                    None => {
+                                                        let b = if on {
+                                                            egui::Button::new(
+                                                                egui::RichText::new("Default")
+                                                                    .color(accent_fg)
+                                                                    .strong(),
+                                                            )
+                                                            .fill(accent)
+                                                        } else {
+                                                            egui::Button::new(
+                                                                egui::RichText::new("Default")
+                                                                    .color(text_primary),
+                                                            )
+                                                            .fill(theme.surface_bg())
+                                                        };
+                                                        if ui.add(b).clicked() && !on {
+                                                            self.ink = TextInk::Default;
+                                                            self.save_current_prefs();
+                                                            self.need_editor_focus = true;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        });
+                                    });
+                            });
+                        // close on click outside the panel or Escape
+                        let clicked_out = ctx.input(|i| {
+                            i.pointer.any_pressed()
+                                && i.pointer
+                                    .interact_pos()
+                                    .map(|p| {
+                                        !area.response.rect.contains(p)
+                                            && !btn_resp.rect.contains(p)
+                                    })
+                                    .unwrap_or(false)
+                        });
+                        let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+                        if clicked_out || esc {
+                            self.aa_open = false;
+                        }
                     }
-                    ui.label(
-                        egui::RichText::new(format!("{}pt", self.font_pt))
-                            .color(text_muted)
-                            .size(12.0),
-                    );
-                    if ui.button("A+").on_hover_text("Ctrl++").clicked() {
-                        self.zoom_by(1);
-                        self.need_editor_focus = true;
-                    }
+
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Quit").clicked() {
+                        if ui.button("Quit").on_hover_text("Close IronPad").clicked() {
                             quit = true;
                         }
                     });
@@ -1695,7 +2006,8 @@ impl eframe::App for IronPad {
                     let vis_total = edit.line_count().max(1);
                     let logical_total = self.tab().text.split('\n').count().max(1);
                     let (gutter_bg, gutter_fg) = theme.gutter_colors();
-                    let font = egui::FontId::monospace((self.font_pt as f32 * 0.85).max(10.0));
+                    let gutter_pt = self.effective_pt(ctx.screen_rect().width()) as f32;
+                    let font = egui::FontId::monospace((gutter_pt * 0.85).max(10.0));
                     let digits = logical_total.to_string().len().max(2);
                     let sample =
                         ui.painter()
@@ -1764,12 +2076,18 @@ impl eframe::App for IronPad {
             .rect;
 
         if let Some(edit) = self.edit.as_ref() {
-            edit.set_rect(
-                ((rect.min.x + gutter_w) * ppp).round() as i32,
-                (rect.min.y * ppp).round() as i32,
-                ((rect.width() - gutter_w) * ppp).round() as i32,
-                (rect.height() * ppp).round() as i32,
-            );
+            if self.aa_open {
+                // The native RichEdit child covers the egui layer; collapse it while
+                // the Aa popup is open so the menu is actually visible.
+                edit.set_rect(0, 0, 0, 0);
+            } else {
+                edit.set_rect(
+                    ((rect.min.x + gutter_w) * ppp).round() as i32,
+                    (rect.min.y * ppp).round() as i32,
+                    ((rect.width() - gutter_w) * ppp).round() as i32,
+                    (rect.height() * ppp).round() as i32,
+                );
+            }
         }
 
         self.sync_from_editor();
@@ -1854,11 +2172,13 @@ fn config_path() -> std::io::Result<PathBuf> {
     Ok(exe.with_file_name("config.json"))
 }
 
-fn load_prefs() -> (Theme, bool, i32, FontFamilyPref) {
+fn load_prefs() -> (Theme, bool, i32, FontFamilyPref, TextInk, bool) {
     let mut theme = Theme::Dark;
     let mut wrap = false;
     let mut font_pt = DEFAULT_FONT_PT;
     let mut font_family = FontFamilyPref::CascadiaMono;
+    let mut ink = TextInk::Default;
+    let mut auto_scale = true;
     if let Ok(p) = config_path() {
         if let Ok(s) = std::fs::read_to_string(&p) {
             let mut lines = s.lines();
@@ -1871,28 +2191,35 @@ fn load_prefs() -> (Theme, bool, i32, FontFamilyPref) {
             font_pt = lines
                 .next()
                 .and_then(|l| l.trim().parse::<i32>().ok())
-                .filter(|v| (8..=40).contains(v))
+                .filter(|v| (8..=72).contains(v))
                 .unwrap_or(DEFAULT_FONT_PT);
-            font_family = match lines.next().map(|l| l.trim()) {
-                Some("Consolas") => FontFamilyPref::Consolas,
-                Some("Segoe UI") => FontFamilyPref::SegoeUi,
-                _ => FontFamilyPref::CascadiaMono,
-            };
+            font_family = FontFamilyPref::from_face(lines.next().unwrap_or(""));
+            ink = TextInk::from_name(lines.next().unwrap_or(""));
+            auto_scale = lines.next().map(|l| l.trim() != "0").unwrap_or(true);
         }
     }
-    (theme, wrap, font_pt, font_family)
+    (theme, wrap, font_pt, font_family, ink, auto_scale)
 }
 
-fn save_prefs(theme: Theme, wrap: bool, font_pt: i32, font_family: FontFamilyPref) {
+fn save_prefs(
+    theme: Theme,
+    wrap: bool,
+    font_pt: i32,
+    font_family: FontFamilyPref,
+    ink: TextInk,
+    auto_scale: bool,
+) {
     if let Ok(p) = config_path() {
         let _ = std::fs::write(
             &p,
             format!(
-                "{}\n{}\n{}\n{}\n",
+                "{}\n{}\n{}\n{}\n{}\n{}\n",
                 theme.name(),
                 wrap as u8,
                 font_pt,
-                font_family.face()
+                font_family.face(),
+                ink.label(),
+                auto_scale as u8
             ),
         );
     }
